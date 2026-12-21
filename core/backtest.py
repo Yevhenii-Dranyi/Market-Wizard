@@ -232,6 +232,9 @@ def run_backtest(
     # because long/short financing is asymmetric for index CFDs.
     financing_usd_per_lot_per_day_long: float = 0.0,
     financing_usd_per_lot_per_day_short: float = 0.0,
+    # Opt-in: a bar that OPENS beyond the stop fills at that open, not at the
+    # stop price. Default False preserves all pre-existing backtests.
+    gap_fills: bool = False,
 ) -> BacktestResult:
     """Run a single-position backtest.
 
@@ -258,6 +261,8 @@ def run_backtest(
                               existing caller is unaffected until it opts in.
                               Use core.cost_defaults.financing_usd_per_lot_per_day
                               to derive this from a published annual %.
+        gap_fills: when True, a stop that is gapped through fills at the bar's
+                              open (worse than the stop). Targets never improve.
 
     Returns:
         BacktestResult with reconciliation invariants checked.
@@ -270,6 +275,7 @@ def run_backtest(
         )
 
     n = len(candles)
+    open_ = candles["open"].to_numpy()
     high = candles["high"].to_numpy()
     low = candles["low"].to_numpy()
     close = candles["close"].to_numpy()
@@ -404,7 +410,11 @@ def run_backtest(
                 hit_target = low[i] <= sig.target_price
 
             if hit_stop:
-                _close_at_bar(i, sig.stop_price, "stop")
+                stop_fill = sig.stop_price
+                if gap_fills:
+                    stop_fill = (min(stop_fill, open_[i]) if sig.direction == "LONG"
+                                 else max(stop_fill, open_[i]))
+                _close_at_bar(i, stop_fill, "stop")
             elif hit_target:
                 _close_at_bar(i, sig.target_price, "target")
             elif sig.max_hold_bars > 0 and i >= sig.bar_idx + sig.max_hold_bars:
