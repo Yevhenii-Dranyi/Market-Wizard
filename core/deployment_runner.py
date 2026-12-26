@@ -396,6 +396,19 @@ class DeploymentRunner:
             log.exception("load_deployments failed: %s", e)
             return records
 
+        # 1b. Weekend / daily forced-flat — pre-fix the live runner had
+        # NO weekend-flat enforcement. backtest + paper close positions
+        # at Friday 19:55 UTC; LIVE didn't, so a Friday-afternoon position
+        # would sit through the weekend exposing the user to gap risk.
+        # Now we check the time-guard cfg every tick and force-close
+        # any open broker positions when the close-window fires.
+        # Runs before the early returns below: a halted deployment can
+        # still have a position open.
+        try:
+            self._force_flat_if_close_window(now_iso, deployments)
+        except Exception:
+            log.exception("force-flat check failed")
+
         active = [d for d in deployments if d.status in ("paper", "live")]
         if not active:
             # No deployments active right now — but the runner IS alive.
@@ -488,17 +501,6 @@ class DeploymentRunner:
             self._reconcile_live_closes(deployments)
         except Exception:
             log.exception("live close reconciliation failed (non-fatal)")
-
-        # 3b. Weekend / daily forced-flat — pre-fix the live runner had
-        # NO weekend-flat enforcement. backtest + paper close positions
-        # at Friday 19:55 UTC; LIVE didn't, so a Friday-afternoon position
-        # would sit through the weekend exposing the user to gap risk.
-        # Now we check the time-guard cfg every tick and force-close
-        # any open broker positions when the close-window fires.
-        try:
-            self._force_flat_if_close_window(now_iso, deployments)
-        except Exception:
-            log.exception("force-flat check failed")
 
         # Clear per-tick (ticker, tf) → DataFrame cache so each cycle
         # starts fresh. Without this, two deployments on the same
@@ -2022,7 +2024,7 @@ class DeploymentRunner:
         from core.config import load_config
         from core.time_guards import (
             time_guard_cfg_from_risk_config, needs_weekend_flat,
-            needs_daily_flat,
+            needs_daily_flat, in_us_close_window,
         )
         from datetime import datetime
         try:
@@ -2039,8 +2041,13 @@ class DeploymentRunner:
             tg_cfg.weekend_flat_all
             and needs_weekend_flat(now_dt, tg_cfg)
         )
-        if not weekend_fire and not tg_cfg.enforce_daily_flat:
-            # Skip the daily-flat check too — neither fires.
+        daily_window = tg_cfg.enforce_daily_flat and in_us_close_window(
+            now_dt, tg_cfg.us_session_close_hhmm, tg_cfg.flat_buffer_minutes)
+        if not weekend_fire and not daily_window:
+            # Outside both windows: nothing to do, so don't call the bridge.
+            return
+        # Never close positions on an account this runner isn't set up for
+        if not self._assert_account_match():
             return
         # Iterate broker positions; for each, check whether the
         # appropriate flag is true and close if so.

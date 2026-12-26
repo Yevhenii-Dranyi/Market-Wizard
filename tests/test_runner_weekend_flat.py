@@ -23,7 +23,7 @@ import sqlite3
 
 import pytest
 
-from core import account_manager, deployment as dep_mod, storage
+from core import account_manager, deployment as dep_mod, deployment_runner, storage
 from core.deployment import Deployment
 from core.deployment_runner import DeploymentRunner
 from core.live_close_reconciler import BOT_MAGIC
@@ -71,7 +71,9 @@ class _Bridge:
     """Answers the way MT5BridgeFile.mq5 does. Keep the real signature: a
     mock with its own hid a force-flat that never reached the broker."""
 
-    def __init__(self, positions: list[dict], close_reply: dict):
+    def __init__(self, positions: list[dict], close_reply: dict,
+                 login: int = 999):
+        self.login = login
         self.positions = positions
         self.close_reply = close_reply
         self.closed: list[int] = []
@@ -79,6 +81,8 @@ class _Bridge:
     def __call__(self, method: str, params: dict) -> dict:
         if method == "positions_get":
             return {"ok": True, "data": self.positions}
+        if method == "account_info":
+            return {"ok": True, "data": {"login": self.login}}
         if method == "position_close":
             self.closed.append(params["ticket"])
             return {"ok": True, "data": self.close_reply}
@@ -126,6 +130,27 @@ def test_force_flat_leaves_manual_positions_alone(tmp_account):
     bridge = _Bridge([_position(1, 0), _position(2, BOT_MAGIC)], {"ok": True})
     _force_flat(*tmp_account, bridge, _friday_close_window_utc())
     assert bridge.closed == [2]
+
+
+@pytest.mark.parametrize("bridge_login, closed", [(999, [7]), (111, [])])
+def test_halted_deployment_is_still_flattened(tmp_account, monkeypatch,
+                                              bridge_login, closed):
+    """The emergency stop and the circuit breaker halt deployments but leave
+    their positions open, so the close can't depend on one being active.
+    It must never touch another account, though."""
+    login, db_path = tmp_account
+    dep_mod.update_status(login, "rsi_30_70_EURUSD_M15_long", "halted")
+
+    class FridayClose(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return _friday_close_window_utc()
+
+    monkeypatch.setattr(deployment_runner, "datetime", FridayClose)
+    bridge = _Bridge([_position(7, BOT_MAGIC)], {"ok": True}, bridge_login)
+    DeploymentRunner(login=login, candle_fetcher=None, bridge_call=bridge,
+                     db_path=db_path).tick_once()
+    assert bridge.closed == closed
 
 
 def test_force_flat_noop_outside_close_window(tmp_account):
