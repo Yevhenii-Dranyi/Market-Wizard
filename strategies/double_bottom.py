@@ -10,7 +10,8 @@ Definition (LONG variant, mirror for SHORT as double_top):
        b) RSI[B] > RSI[A]   (bullish divergence — price made same low, momentum
           improved → exhaustion / accumulation)
   3. Find the neckline = max(high[A:B+1]) — the swing high between the two lows.
-  4. Enter LONG on close > neckline at bar j (j > B) within max_wait_bars.
+  4. Enter LONG on close > neckline at bar j within max_wait_bars, from the
+     bar that confirms B as a low (j >= B + pivot_window).
   5. Stop = min(low[A], low[B]) - 0.5 × ATR[j]
      Target = entry + target_R_mult × (entry - stop)
 
@@ -97,9 +98,10 @@ class DoubleBottom:
                     continue
                 # Neckline = max high between A and B (inclusive)
                 neckline = float(h[A:B + 1].max())
-                # Look for the close > neckline within max_wait_bars
-                end = min(B + 1 + p.max_wait_bars, n - 1)
-                for j in range(B + 1, end):
+                # Look for the close > neckline within max_wait_bars. B is
+                # known to be a low only once pw more bars have closed.
+                end = min(B + 1 + p.max_wait_bars, n)
+                for j in range(B + pw, end):
                     if c[j] > neckline:
                         if not p.long_only:
                             # double-top mirror handled in DoubleTop class

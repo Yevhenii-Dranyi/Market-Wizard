@@ -81,9 +81,9 @@ class TestLookahead:
         bad, checked = lookahead_mismatches(Peek(), sawtooth(n_cycles=15))
         assert bad == checked > 0
 
-    def test_double_bottom_uses_bars_after_the_signal(self):
-        # A pivot low needs 5 later bars to be known; the neckline break here
-        # comes 2 bars after it, so the signal cannot exist when it is dated.
+    def test_double_bottom_waits_until_its_low_is_known(self):
+        # A pivot low needs 5 later bars to be known. The neckline breaks 2
+        # bars after this one, at bar 172, but only bar 175 can act on it.
         lows = [120.0] * 200
         for k, v in enumerate([112, 106, 100, 106, 112]):
             lows[148 + k] = v
@@ -91,8 +91,9 @@ class TestLookahead:
             lows[168 + k] = v
         c = _candles([(x, x + 1, x, x + 1) for x in lows])
         strat = DoubleBottom(DoubleBottomParams(require_divergence=False))
-        assert strat.signals(c), "fixture must produce a signal"
-        assert lookahead_mismatches(strat, c)[0] > 0
+        assert [x.bar_idx for x in strat.signals(c)] == [175]
+        assert [x.bar_idx for x in strat.signals(c.iloc[:176])] == [175]
+        assert lookahead_mismatches(strat, c) == (0, 1)
 
 
 def test_discover_finds_every_strategy_module():
