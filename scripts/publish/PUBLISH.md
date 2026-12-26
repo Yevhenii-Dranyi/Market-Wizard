@@ -103,7 +103,7 @@ Before pushing, verify nothing personal is in the public repo:
 
 ```bash
 # Confirm no broker login appears anywhere
-git ls-files | xargs grep -l '5031019095\|531019095' 2>/dev/null || echo "✓ login not found"
+git ls-files | xargs grep -l 'YOUR_LOGIN' 2>/dev/null || echo "✓ login not found"
 
 # Confirm no parquets, no SQLite, no account dirs
 git ls-files | grep -E '\.parquet$|\.db$|^data/accounts/' && echo "⛔ FOUND" || echo "✓ clean"

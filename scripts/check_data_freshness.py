@@ -21,6 +21,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import pandas as pd
+from core import account_manager
 from core.data import load_parquet
 
 
@@ -107,7 +108,11 @@ def _check_one(ticker: str, tf: str, deps: list[str]) -> dict:
 
 def main() -> int:
     # 1. Load all active deployments
-    dep_path = ROOT / "data/accounts/531019095/deployments.json"
+    login = account_manager.get_active_login()
+    if login is None:
+        print("no accounts configured — add one on the Operations page")
+        return 1
+    dep_path = account_manager.get_deployments_path(login)
     if not dep_path.exists():
         print(f"deployments.json not found at {dep_path}")
         return 1

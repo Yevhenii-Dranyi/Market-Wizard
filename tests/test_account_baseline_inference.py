@@ -61,33 +61,33 @@ def test_baseline_inference_safe_default_for_unknown_type():
 
 
 def test_update_account_persists_new_baseline():
-    account_manager.add_account(login=5031019095, alias="A",
+    account_manager.add_account(login=5000000001, alias="A",
                                   type="challenge_100k")
-    a0 = account_manager.get_account(5031019095)
+    a0 = account_manager.get_account(5000000001)
     assert a0.effective_baseline_equity == 100_000.0
-    account_manager.update_account(5031019095,
+    account_manager.update_account(5000000001,
                                     risk_baseline_equity=91_400.0)
-    a1 = account_manager.get_account(5031019095)
+    a1 = account_manager.get_account(5000000001)
     assert a1.effective_baseline_equity == 91_400.0
     assert a1.risk_baseline_equity == 91_400.0
 
 
 def test_reset_baseline_to_current_helper():
-    account_manager.add_account(login=5031019095, alias="A",
+    account_manager.add_account(login=5000000001, alias="A",
                                   type="challenge_100k")
-    account_manager.reset_baseline_to_current(5031019095, 89_500.50)
-    a = account_manager.get_account(5031019095)
+    account_manager.reset_baseline_to_current(5000000001, 89_500.50)
+    a = account_manager.get_account(5000000001)
     assert a.effective_baseline_equity == pytest.approx(89_500.50)
 
 
 def test_persisted_round_trip_keeps_caps_and_target():
     account_manager.add_account(
-        login=5031019095, alias="X", type="challenge_50k",
+        login=5000000001, alias="X", type="challenge_50k",
         risk_baseline_equity=42_000.0,
         daily_loss_cap_pct=4.0, total_loss_cap_pct=8.0,
         profit_target_pct=8.0, days_required=10,
     )
-    a = account_manager.get_account(5031019095)
+    a = account_manager.get_account(5000000001)
     assert a.risk_baseline_equity == 42_000.0
     assert a.daily_loss_cap_pct == 4.0
     assert a.total_loss_cap_pct == 8.0

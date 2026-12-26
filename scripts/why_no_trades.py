@@ -20,15 +20,17 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import pandas as pd
+from core import account_manager
 from core.data import load_parquet
 from core.indicators import rsi_wilder, ema
 
 
-DB = ROOT / "data" / "accounts" / "531019095" / "v2.db"
-
-
 def main():
-    con = sqlite3.connect(str(DB))
+    login = account_manager.get_active_login()
+    if login is None:
+        print("no accounts configured — add one on the Operations page")
+        return 1
+    con = sqlite3.connect(str(account_manager.get_db_path(login)))
     con.row_factory = sqlite3.Row
     now = datetime.now(timezone.utc)
     print(f"NOW (UTC): {now.isoformat()[:19]}    {now.strftime('%A')}\n")
@@ -52,7 +54,7 @@ def main():
     print("\n" + "=" * 80)
     print("DEPLOYMENTS")
     print("=" * 80)
-    with open(ROOT / "data/accounts/531019095/deployments.json") as f:
+    with open(account_manager.get_deployments_path(login)) as f:
         deps = json.load(f)
     print(f"Total: {len(deps)}\n")
     for d in deps:

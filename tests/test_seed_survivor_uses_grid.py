@@ -46,8 +46,8 @@ def test_seeds_use_grid_survivors_when_catalog_present(monkeypatch, tmp_path):
     grid.write_text(SAMPLE_GRID)
     monkeypatch.setattr(edge_catalog, "DEFAULT_GRID_PATH", grid)
 
-    account_manager.add_account(login=5031019095, alias="X")
-    deps = dep_mod.seed_survivor_deployments(5031019095)
+    account_manager.add_account(login=5000000001, alias="X")
+    deps = dep_mod.seed_survivor_deployments(5000000001)
 
     assert len(deps) >= 4
     # Every seeded deployment should have a strategy that exists in the

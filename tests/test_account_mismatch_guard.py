@@ -27,7 +27,7 @@ from core import storage
 from core.deployment_runner import DeploymentRunner
 
 
-def _build_runner(db_path: Path, *, login: int = 531019095,
+def _build_runner(db_path: Path, *, login: int = 123456789,
                     bridge_call=None) -> DeploymentRunner:
     """Build a DeploymentRunner stub with just the fields the
     account-match check needs. Bypasses __post_init__'s state file
@@ -58,23 +58,23 @@ def test_no_bridge_configured_returns_true(db: Path):
 
 
 def test_matching_login_returns_true(db: Path):
-    """Bridge says login=531019095, runner configured for 531019095 — pass."""
+    """Bridge says login=123456789, runner configured for 123456789 — pass."""
     def fake_bridge(method, params):
         if method == "account_info":
             return {"ok": True, "data": {
-                "login": 531019095, "balance": 91257.0, "equity": 91364.0,
+                "login": 123456789, "balance": 91257.0, "equity": 91364.0,
                 "currency": "USD", "leverage": 100, "name": "Test",
                 "server": "FTMO-Server", "company": "FTMO",
                 "trade_mode": 0, "margin": 0.0, "margin_free": 91257.0,
                 "margin_level": 0.0,
             }}
         return {"ok": True, "data": []}
-    r = _build_runner(db, login=531019095, bridge_call=fake_bridge)
+    r = _build_runner(db, login=123456789, bridge_call=fake_bridge)
     assert r._assert_account_match() is True
 
 
 def test_mismatched_login_returns_false_and_writes_alarm(db: Path, caplog):
-    """Bridge says login=999, runner configured for 531019095 —
+    """Bridge says login=999, runner configured for 123456789 —
     fail. Writes bridge_alarm row, logs CRITICAL, returns False."""
     def fake_bridge(method, params):
         if method == "account_info":
@@ -87,7 +87,7 @@ def test_mismatched_login_returns_false_and_writes_alarm(db: Path, caplog):
                 "margin_level": 0.0,
             }}
         return {"ok": True, "data": []}
-    r = _build_runner(db, login=531019095, bridge_call=fake_bridge)
+    r = _build_runner(db, login=123456789, bridge_call=fake_bridge)
 
     with caplog.at_level("CRITICAL"):
         result = r._assert_account_match()
@@ -122,7 +122,7 @@ def test_login_zero_treated_as_mismatch(db: Path, caplog):
                 "margin": 0.0, "margin_free": 0.0, "margin_level": 0.0,
             }}
         return {"ok": True, "data": []}
-    r = _build_runner(db, login=531019095, bridge_call=fake_bridge)
+    r = _build_runner(db, login=123456789, bridge_call=fake_bridge)
     with caplog.at_level("CRITICAL"):
         assert r._assert_account_match() is False
     assert any("login=0" in rec.message for rec in caplog.records)
@@ -136,7 +136,7 @@ def test_bridge_error_treated_as_mismatch(db: Path, caplog):
         if method == "account_info":
             raise RuntimeError("bridge timeout")
         return {"ok": True, "data": []}
-    r = _build_runner(db, login=531019095, bridge_call=fake_bridge)
+    r = _build_runner(db, login=123456789, bridge_call=fake_bridge)
     with caplog.at_level("CRITICAL"):
         assert r._assert_account_match() is False
     # bridge_alarm row written even when account_info raised
@@ -164,7 +164,7 @@ def test_alarm_throttled_to_once_per_minute(db: Path):
                 "margin": 0.0, "margin_free": 0.0, "margin_level": 0.0,
             }}
         return {"ok": True, "data": []}
-    r = _build_runner(db, login=531019095, bridge_call=fake_bridge)
+    r = _build_runner(db, login=123456789, bridge_call=fake_bridge)
 
     # First check — alarm written
     assert r._assert_account_match() is False
@@ -195,7 +195,7 @@ def test_alarm_error_field_carries_detail(db: Path):
                 "margin": 0.0, "margin_free": 0.0, "margin_level": 0.0,
             }}
         return {"ok": True, "data": []}
-    r = _build_runner(db, login=531019095, bridge_call=fake_bridge)
+    r = _build_runner(db, login=123456789, bridge_call=fake_bridge)
     r._assert_account_match()
     c = sqlite3.connect(str(db))
     try:
@@ -206,5 +206,5 @@ def test_alarm_error_field_carries_detail(db: Path):
             ).fetchone()[0]
     finally:
         c.close()
-    assert "531019095" in err
+    assert "123456789" in err
     assert "999999999" in err

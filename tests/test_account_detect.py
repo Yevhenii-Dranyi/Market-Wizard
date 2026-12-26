@@ -52,7 +52,7 @@ def test_infer_broker_from_server(server, company, expected):
 def _ai(balance: float, *, trade_mode: int = 0,
          server: str = "", company: str = "") -> AccountInfo:
     return AccountInfo(
-        login=5031019095, balance=balance, equity=balance,
+        login=5000000001, balance=balance, equity=balance,
         currency="USD", leverage=100,
         server=server, company=company, trade_mode=trade_mode,
     )
@@ -168,14 +168,14 @@ def test_detect_returns_none_when_login_zero():
 
 def test_detect_full_round_trip_for_ftmo_demo():
     fake = _FakeBridge({
-        "login": 5031019095, "balance": 91_400.0, "equity": 91_520.50,
+        "login": 5000000001, "balance": 91_400.0, "equity": 91_520.50,
         "currency": "USD", "leverage": 100,
         "server": "FTMO-Demo", "company": "FTMO Trader s.r.o.",
         "trade_mode": 0, "name": "Ranjeet Singh",
     })
     d = detect_account_via_bridge(fake)
     assert isinstance(d, DetectedAccount)
-    assert d.login == 5031019095
+    assert d.login == 5000000001
     assert d.broker == "FTMO"
     assert d.type == "challenge_100k"     # snapped from 91.4k
     assert d.server == "FTMO-Demo"

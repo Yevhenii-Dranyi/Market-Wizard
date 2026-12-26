@@ -17,7 +17,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PATH = ROOT / "data" / "accounts" / "531019095" / "deployments.json"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from core import account_manager
 
 # Old base-strategy slugs that are now superseded
 DEPRECATED_SLUGS = {
@@ -30,11 +33,16 @@ DEPRECATED_SLUGS = {
 
 
 def main():
-    deps = json.loads(PATH.read_text())
+    login = account_manager.get_active_login()
+    if login is None:
+        print("no accounts configured — add one on the Operations page")
+        return 1
+    path = account_manager.get_deployments_path(login)
+    deps = json.loads(path.read_text())
     print(f"Before: {len(deps)} deployments\n")
 
     # Backup original
-    backup = PATH.with_suffix(".json.bak")
+    backup = path.with_suffix(".json.bak")
     backup.write_text(json.dumps(deps, indent=2))
     print(f"Backup saved: {backup.name}\n")
 
@@ -47,7 +55,7 @@ def main():
         else:
             keep.append(d)
 
-    PATH.write_text(json.dumps(keep, indent=2))
+    path.write_text(json.dumps(keep, indent=2))
     print(f"After: {len(keep)} deployments\n")
     print(f"Removed {len(removed)}:")
     for d in removed:
