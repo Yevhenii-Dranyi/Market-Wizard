@@ -19,6 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from core import broker_time
 from core.data import DEFAULT_BRIDGE_DIR
 
 
@@ -375,7 +376,8 @@ class MT5AccountClient:
                     ticket=int(r["ticket"]),
                     order=int(r.get("order", 0)),
                     position_id=int(r.get("position_id", 0)),
-                    time_utc=str(r.get("time_utc", r.get("time", ""))),
+                    time_utc=broker_time.deal_time_to_utc(
+                        str(r.get("time_utc", r.get("time", "")))),
                     type=int(r.get("type", 0)),
                     entry=int(r.get("entry", 0)),
                     symbol=str(r["symbol"]),

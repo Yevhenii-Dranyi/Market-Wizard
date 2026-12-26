@@ -231,8 +231,11 @@ def build_closed_record(
             entry_price = in_price
 
     closed_at_utc = str(getattr(out_deal, "time_utc", ""))
-    if not closed_at_utc:
-        closed_at_utc = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    if not closed_at_utc or closed_at_utc > now_iso:
+        # A time ahead of now is broker time taken as UTC. The position has
+        # only just vanished, so now is the better answer.
+        closed_at_utc = now_iso
 
     reason = infer_close_reason(
         deal_comment=str(getattr(out_deal, "comment", "")),

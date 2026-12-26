@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from core import broker_time
 from core.storage import validate_candles
 
 
@@ -142,10 +143,12 @@ def fetch_from_bridge(symbol: str, tf: str, n_bars: int,
               "tick_volume": "volume"}
     df = df.rename(columns=rename)
 
-    # Times: bridge typically returns epoch seconds. Convert to tz-aware UTC.
+    # Times: bridge typically returns epoch seconds in the broker's time.
+    # Convert to tz-aware UTC.
     if "time" in df.columns:
         if pd.api.types.is_numeric_dtype(df["time"]):
-            df["time"] = pd.to_datetime(df["time"], unit="s", utc=True)
+            df["time"] = broker_time.epoch_to_utc(df["time"])
+            df = df.dropna(subset=["time"])
         else:
             df["time"] = pd.to_datetime(df["time"], utc=True)
     else:

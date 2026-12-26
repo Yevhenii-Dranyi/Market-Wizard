@@ -100,7 +100,7 @@ def main() -> int:
     log = logging.getLogger("run_deployments")
 
     # ----- Resolve account + bridge -----
-    from core import account_manager
+    from core import account_manager, broker_time
     from core.deployment_runner import DeploymentRunner
     from core.mt5_account import MT5AccountClient
 
@@ -116,6 +116,10 @@ def main() -> int:
         if active is None:
             log.error("⛔ no account with login=%s in registry", args.login)
             return 1
+
+    if broker_time.zone() == "UTC":
+        log.warning("broker_time_zone is not set in data/risk_config.json — "
+                    "MT5's times are taken as UTC")
 
     bridge = MT5AccountClient()
     bridge_call = None if args.dry_run else bridge._call
@@ -184,9 +188,8 @@ def main() -> int:
                           symbol, tf, list(df.columns))
             return pd.DataFrame()
         # EA emits time as Unix epoch seconds (MqlRates.time is datetime
-        # but kv_int stringifies it as long). Convert.
-        df["time"] = pd.to_datetime(df["time"], unit="s", utc=True,
-                                       errors="coerce")
+        # but kv_int stringifies it as long), in the broker's time. Convert.
+        df["time"] = broker_time.epoch_to_utc(df["time"])
         df = df.dropna(subset=["time"]).sort_values("time")
         return df.reset_index(drop=True)
 
