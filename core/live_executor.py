@@ -117,7 +117,7 @@ class LiveExecutor:
         bridge_call: dependency-injected bridge — defaults to mt5_account's
             file-bridge transport. Tests pass a mock.
         emergency_stop_dir: path containing the EMERGENCY_STOP sentinel file.
-            Default: REPO/data/.
+            Default: the folder that holds db_path.
         seen_window_seconds: idempotency-key dedup window (default 1h).
         risk_tracker: LiveRiskTracker; auto-built from risk_config if None.
         parity_gate: ParityGate; auto-built if None.
@@ -393,9 +393,9 @@ class LiveExecutor:
     def close_position(self, *, ticket: int, comment: str = "",
                         now_utc: Optional[datetime] = None,
                         retries: int = 2) -> CloseResult:
-        """Close an open position. EMERGENCY_STOP and account-allowed are
-        re-checked, but no_entry_window does NOT block closes (closes are
-        always allowed; that's how forced-flats reach the broker).
+        """Close an open position. account-allowed is re-checked, but
+        EMERGENCY_STOP and no_entry_window do NOT block closes: both are
+        there to stop new risk, and a close takes risk off.
 
         BUG FIX (Phase 30): the bridge method was previously called
         `order_close`, but the MT5 EA registers it as `position_close`.
@@ -406,13 +406,10 @@ class LiveExecutor:
         succeed because they're how risk caps reach the account.
         """
         now = now_utc or datetime.now(timezone.utc)
-        for cid, reason in (
-            ("emergency_stop", self._check_emergency_stop()),
-            ("account_allowed", self._check_account_allowed()),
-        ):
-            if reason is not None:
-                self._log_refusal(cid, reason, f"close:{ticket}", now)
-                raise SafetyCheckRejection(cid, reason)
+        reason = self._check_account_allowed()
+        if reason is not None:
+            self._log_refusal("account_allowed", reason, f"close:{ticket}", now)
+            raise SafetyCheckRejection("account_allowed", reason)
 
         if self._call is None:
             raise RuntimeError("no bridge_call configured")

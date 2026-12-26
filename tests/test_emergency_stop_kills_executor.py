@@ -14,7 +14,10 @@ from pathlib import Path
 
 import pytest
 
+from core import account_manager
 from core.config import RiskConfig
+from core.deployment import Deployment
+from core.deployment_runner import DeploymentRunner, TickRecord
 from core.live_executor import LiveExecutor, SafetyCheckRejection
 from core.time_guards import TimeGuardCfg
 
@@ -72,15 +75,37 @@ def test_emergency_stop_blocks_send_order(tmp_path):
     assert exc.value.check_id == "emergency_stop"
 
 
-def test_emergency_stop_blocks_close_position(tmp_path):
+def test_emergency_stop_lets_closes_through(tmp_path):
+    """The stop is for new risk. Blocking closes would trap open positions."""
     db = tmp_path / "v2.db"
     bridge = lambda m, p: {"ok": True, "ticket": 1}
     ex = LiveExecutor(db_path=db, risk_config=_build_cfg(),
                        time_guard_cfg=_build_tg(), account_login=1,
                        bridge_call=bridge, emergency_stop_dir=tmp_path)
     (tmp_path / "EMERGENCY_STOP").touch()
+    assert ex.close_position(ticket=42, comment="manual").ticket == 42
+
+
+def test_runner_executor_sees_the_dashboards_stop(tmp_path, monkeypatch):
+    """The dashboard writes one shared stop file; the runner's database sits
+    in a per-account folder. The executor must look where the file is."""
+    monkeypatch.setattr(account_manager, "EMERGENCY_STOP_FILE",
+                        tmp_path / "data" / "EMERGENCY_STOP")
+    account_dir = tmp_path / "data" / "accounts" / "999"
+    account_dir.mkdir(parents=True)
+    bridge = lambda m, p: {"ok": True, "data": []}
+    runner = DeploymentRunner(login=999, candle_fetcher=None,
+                              bridge_call=bridge,
+                              db_path=account_dir / "v2.db")
+    dep = Deployment(deployment_id="d1", strategy="vol_breakout",
+                     ticker="EURUSD", tf="H1", status="live")
+    runner._mirror_opens_to_broker(dep, [], TickRecord(
+        deployment_id="d1", occurred_at_utc=SAFE_NOW.isoformat()))
+    account_manager.touch_emergency_stop()
     with pytest.raises(SafetyCheckRejection) as exc:
-        ex.close_position(ticket=42, comment="manual")
+        runner._live_executor.send_order(
+            symbol="EURUSD", direction="LONG", lots=0.1, sl=1.0, tp=1.2,
+            strategy="vol_breakout", idempotency_key="K", now_utc=SAFE_NOW)
     assert exc.value.check_id == "emergency_stop"
 
 

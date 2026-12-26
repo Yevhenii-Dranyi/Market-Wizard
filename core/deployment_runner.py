@@ -1269,6 +1269,8 @@ class DeploymentRunner:
                 time_guard_cfg=time_guard_cfg_from_risk_config(cfg),
                 account_login=self.login,
                 bridge_call=self.bridge_call,
+                # One stop file for all accounts, not one per account folder
+                emergency_stop_dir=account_manager.EMERGENCY_STOP_FILE.parent,
             )
         # ── Phase-32 #7: ticket-already-open pre-flight guard ─────────
         # Before sending any new orders for this deployment, snapshot

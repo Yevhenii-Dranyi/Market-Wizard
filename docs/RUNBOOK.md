@@ -76,8 +76,9 @@ touch data/EMERGENCY_STOP
 Or from the dashboard: **Page 5 → Activate EMERGENCY_STOP** (with confirm modal).
 
 The next call to `live_executor.send_order()` in any thread/process will refuse
-the order, log the refusal, and raise `SafetyCheckRejection`. Closes are also
-blocked — operators may need to remove positions manually via MT5 in extreme cases.
+the order, log the refusal, and raise `SafetyCheckRejection`. The bot's own
+closes still go through, so the weekend close keeps working. In the dashboard, closing
+one position is refused while the stop is on; closing all with the stop is not.
 
 To lift: `rm data/EMERGENCY_STOP` (or Page 5 → Lift button).
 
