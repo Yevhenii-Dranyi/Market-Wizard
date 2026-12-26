@@ -239,3 +239,15 @@ def test_an_unreadable_database_raises(tmp_path):
     db.write_bytes(b"not a database, not at all")
     with pytest.raises(sqlite3.DatabaseError):
         cb.evaluate(db)
+
+
+def test_old_stamps_neither_count_nor_hide_a_losing_streak(tmp_db):
+    """Earlier versions dated practice closes "None" and wrote dotted dates."""
+    cfg = cb.CircuitConfig(max_consec_losses=3)
+    rows = [(-100.0, "2026-05-03T10:00:00+00:00")] * 3 + [
+        (+50.0, "2026.05.01 10:00:00"), (+900.0, "None")]
+    for i, (pnl, stamp) in enumerate(rows):
+        _insert_trade(tmp_db, mode="live", realized_pnl=pnl, closed_utc=stamp,
+                      trade_idx=i)
+    s = cb.evaluate(tmp_db, cfg=cfg)
+    assert (s.consec_losses, s.realised_total) == (3, -250.0)

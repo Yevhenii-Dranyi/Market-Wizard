@@ -76,6 +76,7 @@ class PaperPosition:
     opened_at_utc: str              # ISO8601
     idempotency_key: str
     initial_dollar_risk: float
+    atr_at_signal_bar: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -201,6 +202,7 @@ class PaperExecutor:
             opened_at_utc=opened_at_utc,
             idempotency_key=idempotency_key,
             initial_dollar_risk=init_risk,
+            atr_at_signal_bar=atr_at_signal_bar,
         )
         self._positions[symbol] = pos
         self._seen_keys.add(idempotency_key)

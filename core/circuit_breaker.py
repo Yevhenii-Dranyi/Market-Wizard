@@ -102,6 +102,10 @@ def save_config(login: int, cfg: CircuitConfig) -> None:
     p.write_text(json.dumps(asdict(cfg), indent=2) + "\n", encoding="utf-8")
 
 
+# Earlier versions dated practice closes "None" and wrote them down as live.
+_DATED = "closed_at_utc GLOB '[0-9]*'"
+
+
 def _query(db_path: Path | str, sql: str, params: tuple) -> list[tuple]:
     """Rows from the trades journal; none if nothing was ever traded.
     Any other failure raises: a loss that can't be read isn't a zero loss."""
@@ -136,7 +140,7 @@ def _total_realised(db_path: Path | str, mode: str) -> float:
     """Sum of realized_pnl for all trades in this mode (lifetime)."""
     rows = _query(db_path,
                   """SELECT COALESCE(SUM(realized_pnl), 0)
-                     FROM trades WHERE mode = ?""", (mode,))
+                     FROM trades WHERE mode = ? AND """ + _DATED, (mode,))
     return float(rows[0][0]) if rows else 0.0
 
 
@@ -145,7 +149,9 @@ def _consec_losses(db_path: Path | str, mode: str) -> int:
     rows = _query(db_path,
                   """SELECT realized_pnl FROM trades
                      WHERE mode = ? AND realized_pnl IS NOT NULL
-                     ORDER BY closed_at_utc DESC, trade_idx DESC
+                       AND """ + _DATED + """
+                     ORDER BY replace(closed_at_utc, '.', '-') DESC,
+                              trade_idx DESC
                      LIMIT 50""", (mode,))
     streak = 0
     for (pnl,) in rows:

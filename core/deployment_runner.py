@@ -1218,6 +1218,7 @@ class DeploymentRunner:
             symbol=d.ticker, tf=d.tf,
             money_per_unit_price=mpu,
             lots=fallback_lots,
+            compute_atr=True,    # for the price drift check and paper slippage
             block_opens_reason=block_opens_reason,
             deployment_id=d.deployment_id,
             open_positions_snapshot=open_positions,
@@ -1391,7 +1392,7 @@ class DeploymentRunner:
                     direction=op.direction,
                     signal_entry_price=op.signal_entry_price,
                     signal_stop_price=op.stop_price,
-                    atr_at_signal=getattr(op, "atr_at_signal_bar", 0.0) or 0.0,
+                    atr_at_signal=op.atr_at_signal_bar,
                     bridge_call=self.bridge_call,
                     symbol=d.ticker,
                     point_size=point_size,
@@ -1516,10 +1517,7 @@ class DeploymentRunner:
                             direction=op.direction,
                             signal_entry_price=op.signal_entry_price,
                             actual_fill_price=float(fill_price),
-                            atr_at_signal=(
-                                getattr(op, "atr_at_signal_bar", 0.0)
-                                or 0.0
-                            ),
+                            atr_at_signal=op.atr_at_signal_bar,
                             signal_bar_utc=getattr(op, "opened_at_utc", None),
                         )
                 except Exception:

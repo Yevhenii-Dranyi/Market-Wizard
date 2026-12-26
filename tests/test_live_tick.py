@@ -28,7 +28,7 @@ LOGIN = 999
 
 
 class Broker:
-    """An MT5 bridge with one account. Prices stand still at 1.1000."""
+    """An MT5 bridge with one account."""
 
     def __init__(self):
         self.positions: list[dict] = []
@@ -37,6 +37,7 @@ class Broker:
         self.broken: set[str] = set()     # methods that raise
         self.rejects = False
         self.equity = 100_000.0
+        self.price = 1.1
 
     def __call__(self, method: str, params: dict) -> dict:
         if method in self.broken:
@@ -44,7 +45,7 @@ class Broker:
         if method == "account_info":
             return self._ok({"login": LOGIN, "equity": self.equity})
         if method == "symbol_tick":
-            return self._ok({"bid": 1.1, "ask": 1.1})
+            return self._ok({"bid": self.price, "ask": self.price})
         if method == "positions_get":
             return self._ok(self.positions)
         if method == "history_deals_get":
@@ -162,6 +163,13 @@ def test_no_order_when_the_bridge_has_no_price(tick, broker):
     rec = tick()
     assert broker.orders == []
     assert "preflight_tick refused" in rec.error
+
+
+def test_no_order_when_the_price_has_run_away(tick, broker):
+    broker.price = 1.1005                     # candles span 0.002, limit 10%
+    rec = tick()
+    assert broker.orders == []
+    assert "drifted" in rec.error
 
 
 @pytest.mark.parametrize("module, function", [
