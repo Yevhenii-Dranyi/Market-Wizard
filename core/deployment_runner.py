@@ -432,11 +432,15 @@ class DeploymentRunner:
                 self.db_path, mode="live", cfg=cb_cfg,
                 open_positions_count=n_open,
             )
-        except Exception:
+        except Exception as e:
+            # The seatbelt can't be read: open nothing until it can
             log.exception("circuit_breaker.evaluate failed")
-            cb_status = None
+            cb_status = circuit_breaker.CircuitStatus(
+                state="STOP_NEW",
+                reasons=[f"circuit breaker check failed: "
+                         f"{type(e).__name__}: {e}"])
 
-        if cb_status is not None and cb_status.state == "HALT":
+        if cb_status.state == "HALT":
             try:
                 circuit_breaker.enforce(self.login, cb_status)
             except Exception:
@@ -453,7 +457,7 @@ class DeploymentRunner:
 
         block_opens_reason = (
             "; ".join(cb_status.reasons)
-            if cb_status is not None and cb_status.state == "STOP_NEW"
+            if cb_status.state == "STOP_NEW"
             else None
         )
 
@@ -1285,8 +1289,7 @@ class DeploymentRunner:
         # current broker positions and refuse to send if a position on
         # the same symbol with the same magic/comment is already open.
         # Belt-and-braces with the existing _deployment_has_live_position
-        # check upstream — if either fails open (e.g. positions_get
-        # latency, race) we still won't double-up exposure.
+        # check upstream. If the broker can't say what is open, don't send.
         try:
             from core.mt5_account import MT5AccountClient
             client = MT5AccountClient(bridge_call=self.bridge_call)
@@ -1295,12 +1298,10 @@ class DeploymentRunner:
                 getattr(p, "symbol", None) for p in (existing_positions or [])
             }
         except Exception as e:
-            log.warning(
-                "ticket_already_open guard: positions_get failed (%s) — "
-                "proceeding without check (relying on _deployment_has_"
-                "live_position upstream)", e,
-            )
-            existing_symbols = set()
+            log.error("ticket_already_open guard: positions_get failed (%s) "
+                      "— refusing new open", e)
+            rec.error = f"refused new open — positions_get failed: {e}"
+            return
         if d.ticker in existing_symbols:
             log.warning(
                 "ticket_already_open guard BLOCK dep=%s — broker already "
@@ -1330,7 +1331,7 @@ class DeploymentRunner:
                     resolve_money_per_unit as _resolve_mpu,
                 )
                 mpu_for_calc = _resolve_mpu(d.ticker)
-                price_diff = abs(op.entry_price - op.stop_price)
+                price_diff = abs(op.signal_entry_price - op.stop_price)
                 this_risk_usd = float(op.lots) * price_diff * mpu_for_calc
                 check = _dra.would_breach_cap(
                     login=self.login,
@@ -1351,12 +1352,12 @@ class DeploymentRunner:
                     )
                     continue
             except Exception as e:
-                log.warning(
-                    "daily_risk_accumulator pre-flight raised %s: %s — "
-                    "proceeding without check (fail-open on the helper)",
-                    type(e).__name__, e,
+                log.exception("daily_risk_accumulator pre-flight raised — "
+                              "refusing new open")
+                rec.error = (rec.error + "; " if rec.error else "") + (
+                    f"daily_risk_cap check failed: {type(e).__name__}: {e}"
                 )
-                this_risk_usd = 0.0   # Will skip record_open below
+                continue
             # ── Phase-32 #1: pre-flight tick check ───────────────────
             # Fetch live tick price; refuse the open if SL is already
             # breached or price has drifted more than 0.10 ATR adverse
@@ -1371,7 +1372,7 @@ class DeploymentRunner:
                 point_size = 0.0001 if "USD" in d.ticker.upper() else 0.01
                 pf = preflight_tick.check(
                     direction=op.direction,
-                    signal_entry_price=op.entry_price,
+                    signal_entry_price=op.signal_entry_price,
                     signal_stop_price=op.stop_price,
                     atr_at_signal=getattr(op, "atr_at_signal_bar", 0.0) or 0.0,
                     bridge_call=self.bridge_call,
@@ -1379,14 +1380,13 @@ class DeploymentRunner:
                     point_size=point_size,
                 )
             except Exception as e:
-                log.warning(
-                    "preflight_tick check raised %s: %s — proceeding "
-                    "without it (fail-open on the helper to avoid "
-                    "blocking trades on a code bug)",
-                    type(e).__name__, e,
+                log.exception("preflight_tick check raised — "
+                              "refusing new open")
+                rec.error = (rec.error + "; " if rec.error else "") + (
+                    f"preflight_tick check failed: {type(e).__name__}: {e}"
                 )
-                pf = None
-            if pf is not None and not pf.should_open:
+                continue
+            if not pf.should_open:
                 log.warning(
                     "preflight_tick REFUSED dep=%s: %s",
                     d.deployment_id, pf.reason,
@@ -1444,7 +1444,7 @@ class DeploymentRunner:
                     "✅ LIVE OPEN verified  dep=%s  ticket=%d "
                     "lots=%g  %s @ %g  SL=%g TP=%g",
                     d.deployment_id, order_obj.ticket, op.lots,
-                    op.direction, op.entry_price,
+                    op.direction, op.signal_entry_price,
                     op.stop_price, op.target_price,
                 )
                 # Real money is now committed → write the
@@ -1497,7 +1497,7 @@ class DeploymentRunner:
                             deployment_id=d.deployment_id,
                             symbol=d.ticker, tf=d.tf,
                             direction=op.direction,
-                            signal_entry_price=op.entry_price,
+                            signal_entry_price=op.signal_entry_price,
                             actual_fill_price=float(fill_price),
                             atr_at_signal=(
                                 getattr(op, "atr_at_signal_bar", 0.0)
@@ -1521,7 +1521,7 @@ class DeploymentRunner:
                         tf=d.tf,
                         strategy=d.strategy,
                         direction=op.direction,
-                        entry_price=float(op.entry_price),
+                        entry_price=float(op.signal_entry_price),
                         stop_price=float(op.stop_price),
                         target_price=float(op.target_price),
                         lots=float(op.lots),
