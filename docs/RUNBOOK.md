@@ -56,7 +56,7 @@ Tab B). Live (Tab C) requires the additional pre-flight checks.
 |---|---|---|
 | 1 | EMERGENCY_STOP file absent | `rm data/EMERGENCY_STOP` |
 | 2 | account login in `live_safety.allowed_accounts` | edit `data/risk_config.json` |
-| 3 | daily_loss_pct < `daily_loss_cap_pct` | wait for FTMO 22:00 UTC reset, or close out |
+| 3 | daily_loss_pct < `daily_loss_cap_pct` | wait for the FTMO reset (midnight in Prague), or close out |
 | 4 | consecutive_losses < `max_consecutive_losses` | wait for cooldown to expire |
 | 5 | replay-parity for the strategy < 24h old | re-run replay (Page 3 Tab A) |
 | 6 | idempotency key not seen in last 1h | (handled automatically) |
@@ -86,8 +86,8 @@ To lift: `rm data/EMERGENCY_STOP` (or Page 5 → Lift button).
 
 These are **non-overridable** in live mode by default:
 
-- **Friday 19:55–20:00 UTC**: ALL of the bot's open positions force-closed (manual ones are left alone) (`weekend_flat`).
-- **Weekday 19:55–20:00 UTC**: stocks/indices force-closed (`daily_close_flat`).
+- **Friday 15:55–16:00 New York**: ALL of the bot's open positions force-closed (manual ones are left alone) (`weekend_flat`).
+- **Weekday 15:55–16:00 New York**: stocks/indices force-closed (`daily_close_flat`).
   FX and metals are exempt.
 - **Last 30 min before US close**: new entries refused (`no_entry_window`).
 
@@ -98,13 +98,33 @@ live behaviour matches it.
 To disable: edit `data/risk_config.json` AND understand that this voids your
 FTMO compliance. The dashboard does not provide a one-click toggle.
 
-## 6. FTMO daily reset (22:00 UTC)
+## 6. FTMO daily reset (midnight in Prague)
 
-The `LiveRiskTracker.reset_daily(at_utc, day_start_balance)` call zeros
-`consecutive_losses` and `daily_loss_pct` for ALL (symbol, strategy) cells and
-records the reset in `ftmo_daily_resets`. The paper_loop should call this on
-the first tick after 22:00 UTC; the dashboard's Page 5 should also offer a
-manual "Trigger reset" button if needed (TODO: wire on Page 5).
+FTMO's day starts at 00:00 in Prague: 22:00 UTC in summer, 23:00 in winter.
+On the first tick after it the runner zeros `consecutive_losses` and
+`daily_loss_pct` for all (symbol, strategy) cells and records the reset in
+`ftmo_daily_resets`.
+
+Clock settings in `data/risk_config.json` (a plain "HH:MM" means UTC all year):
+
+```json
+"us_session_close_utc": "16:00 America/New_York",
+"ftmo_daily_reset_utc": "00:00 Europe/Prague",
+"broker_time_zone": "Europe/Athens"
+```
+
+`broker_time_zone` is the zone of the broker's MT5 server. Athens is only an
+example: compare the time in MT5's Market Watch with UTC. After setting it,
+delete `data/*.parquet` and refresh the data, because the stored candles carry
+the old times.
+
+A file saved by an earlier version still says "20:00" and "22:00": edit it.
+
+### When a check can't run
+
+No order is sent if the circuit breaker, the open positions, the account
+equity, the day's closes, the daily risk cap or the current price can't be
+read. The dashboard shows which one in the deployment's error.
 
 ## 7. Bridge degradation
 
