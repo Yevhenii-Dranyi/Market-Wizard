@@ -235,3 +235,64 @@ def test_dedupe_and_sort_on_merge(tmp_path: Path):
     # Time monotonic + UTC tz preserved
     assert out["time"].is_monotonic_increasing
     assert out["time"].dt.tz is not None
+
+
+# ─── 8. overlap: the broker's version replaces what is on disk ─────────
+@pytest.fixture
+def pickled(monkeypatch):
+    """Store candles as pickles so these tests don't need pyarrow."""
+    monkeypatch.setattr(data_sync, "load_parquet", pd.read_pickle)
+    monkeypatch.setattr(data_sync, "save_parquet",
+                        lambda df, path: df.to_pickle(path))
+
+
+START = datetime(2026, 5, 5, 0, 0, tzinfo=timezone.utc)
+
+
+def _frozen(bars: pd.DataFrame) -> pd.DataFrame:
+    """The last bar as it looks seconds after it opens."""
+    out = bars.copy()
+    last = out.index[-1]
+    out.loc[last, ["high", "low", "close"]] = out.loc[last, "open"]
+    return out
+
+
+def test_half_formed_bar_on_disk_is_corrected(tmp_path: Path, pickled):
+    path = tmp_path / "EURUSD_M15.parquet"
+    true_bars = _make_bars(START, n=12)
+    data_sync.save_parquet(_frozen(true_bars.head(10)), path)
+    out = data_sync.sync_to_now("EURUSD", "M15", lambda *a: true_bars.copy(),
+                                parquet_path=path)
+    pd.testing.assert_frame_equal(out, true_bars)
+    pd.testing.assert_frame_equal(pd.read_pickle(path), true_bars)
+
+
+def test_half_formed_bar_newer_than_the_fetch_is_dropped(tmp_path, pickled):
+    """`make refresh-data` can store the bar that is still forming."""
+    path = tmp_path / "EURUSD_M15.parquet"
+    true_bars = _make_bars(START, n=10)
+    data_sync.save_parquet(_frozen(true_bars), path)
+    out = data_sync.sync_to_now("EURUSD", "M15", lambda *a: true_bars.head(9),
+                                parquet_path=path)
+    pd.testing.assert_frame_equal(out, true_bars.head(9))
+
+
+def test_history_older_than_the_fetch_is_kept(tmp_path: Path, pickled):
+    path = tmp_path / "EURUSD_M15.parquet"
+    true_bars = _make_bars(START, n=12)
+    data_sync.save_parquet(true_bars.head(10), path)
+    out = data_sync.sync_to_now(
+        "EURUSD", "M15", lambda *a: true_bars.tail(4).reset_index(drop=True),
+        parquet_path=path)
+    pd.testing.assert_frame_equal(out, true_bars)
+
+
+def test_unchanged_fetch_does_not_write(tmp_path: Path, pickled, monkeypatch):
+    path = tmp_path / "EURUSD_M15.parquet"
+    bars = _make_bars(START, n=10)
+    data_sync.save_parquet(bars, path)
+    monkeypatch.setattr(data_sync, "_atomic_save",
+                        lambda *a: pytest.fail("rewrote identical candles"))
+    out = data_sync.sync_to_now("EURUSD", "M15", lambda *a: bars.copy(),
+                                parquet_path=path)
+    assert len(out) == 10

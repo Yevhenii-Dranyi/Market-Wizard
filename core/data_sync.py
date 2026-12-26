@@ -17,8 +17,8 @@ showing him 6h-stale data.
 Fix
 ---
 Single source of truth: the parquet IS the runner's data. After each
-copy_rates fetch, any bars newer than the parquet's last_bar are
-appended atomically (tmp-file + rename so concurrent dashboard reads
+copy_rates fetch, the fetched bars replace the parquet's bars from the
+same time on, atomically (tmp-file + rename so concurrent dashboard reads
 never see partial state). The dashboard then reads the same bars the
 runner saw, milliseconds later.
 
@@ -129,10 +129,11 @@ def sync_to_now(
     Behaviour:
       - If parquet does not exist: write the fetched df as the new
         parquet (initial fetch).
-      - If parquet exists and fetcher returns 0 new bars: NO write.
+      - If parquet exists and the fetched bars match it: NO write.
         Returns the existing parquet contents unchanged.
-      - If fetcher returns N new bars: append them, dedupe on `time`,
-        atomic write, return merged.
+      - Otherwise keep the older history and replace everything from the
+        first fetched bar on, atomic write, return merged. A bar stored
+        while it was still forming is corrected this way.
       - If fetcher fails or returns malformed data: fall back to the
         existing parquet (don't corrupt good data with bad fetch).
 
@@ -184,19 +185,19 @@ def sync_to_now(
         merged = fresh
         new_bars = len(merged)
     else:
-        existing_last = existing["time"].iloc[-1]
-        new_only = fresh[fresh["time"] > existing_last]
-        if new_only.empty:
-            # No new bars — runner caught up between ticks. Return
+        older = existing[existing["time"] < fresh["time"].iloc[0]]
+        merged = pd.concat([older, fresh], ignore_index=True)
+        new_bars = len(merged) - len(existing)
+        cols = list(_REQUIRED_COLS)
+        if new_bars == 0 and (merged[cols] == existing[cols]).all(axis=None):
+            # Nothing changed — runner caught up between ticks. Return
             # existing without touching disk (cheap path, common).
             return existing
-        merged = pd.concat([existing, new_only], ignore_index=True)
-        new_bars = len(new_only)
 
     # 4. Atomic write
     try:
         _atomic_save(merged, parquet_path)
-        log.info("data_sync: %s_%s.parquet +%d bar(s), now %d total",
+        log.info("data_sync: %s_%s.parquet %+d bar(s), now %d total",
                  ticker, tf, new_bars, len(merged))
     except Exception as e:
         log.exception("data_sync: failed to write %s: %s",

@@ -760,6 +760,12 @@ class DeploymentRunner:
             return 86400 - secs_today
         return next_boundary - secs_today
 
+    def _fetch_finished_candles(self, ticker: str, tf: str,
+                                n: int) -> pd.DataFrame:
+        """MT5's copy_rates starts at the candle that is still forming, so
+        ask for one extra and drop the newest."""
+        return self.candle_fetcher(ticker, tf, n + 1).iloc[:-1]
+
     def _tick_deployment(
         self,
         d,
@@ -935,7 +941,7 @@ class DeploymentRunner:
             try:
                 from core import data_sync
                 view = data_sync.sync_to_now(
-                    d.ticker, d.tf, self.candle_fetcher,
+                    d.ticker, d.tf, self._fetch_finished_candles,
                     count=self.max_history_bars,
                 )
             except Exception as e:
