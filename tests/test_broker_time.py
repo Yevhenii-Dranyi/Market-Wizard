@@ -78,3 +78,15 @@ def test_a_close_is_never_dated_in_the_future():
     closed = datetime.fromisoformat(
         build_closed_record(ctx=ctx, out_deal=deal).closed_at_utc)
     assert now <= closed <= datetime.now(timezone.utc)
+
+
+def test_history_is_asked_for_in_a_format_mt5_can_read():
+    """StringToTime takes "yyyy-mm-dd hh:mi:ss"; ISO's T isn't documented."""
+    asked = {}
+
+    def bridge(method, params):
+        asked.update(params)
+        return {"ok": True, "data": []}
+    MT5AccountClient(bridge_call=bridge).history_deals_get(
+        datetime(2026, 1, 5, 9, 30, tzinfo=timezone.utc))
+    assert asked == {"since_utc": "2026-01-05 09:30:00"}

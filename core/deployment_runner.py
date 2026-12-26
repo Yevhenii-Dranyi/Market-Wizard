@@ -410,6 +410,42 @@ class DeploymentRunner:
             log.exception("force-flat check failed")
 
         active = [d for d in deployments if d.status in ("paper", "live")]
+
+        # 1c. Bug E: account-mismatch safety guard.
+        # The Wine MT5 bridge serves whatever account is currently
+        # logged into MT5. If the user switches accounts in MT5
+        # (File → Login → other FTMO account) WITHOUT updating our
+        # account_manager config, the bridge silently starts routing
+        # `order_send` / `positions_get` / `history_deals_get` to the
+        # OTHER login while we keep persisting trades into THIS
+        # login's per-account DB.
+        # Result: orders fire on the wrong account, attributed to the
+        # configured login, with the wrong circuit_breaker watching.
+        # We REFUSE to do any bridge work this tick if the live login
+        # doesn't match self.login. Setting bridge_alarm + HALT until
+        # the user resolves it (either re-login MT5 to this account, or
+        # add the new account to account_manager and start a separate
+        # runner process for it).
+        try:
+            account_match = (
+                not (active or self._open_live_tickets)
+                or self._assert_account_match())
+        except Exception:
+            log.exception("account-match check raised — failing CLOSED "
+                          "(treating as mismatch) for safety")
+            account_match = False
+
+        # 1d. Book closes the broker made since the last tick, before anything
+        # below reads the day's losses. Halted deployments' trades count too.
+        booking_error = None
+        if account_match and (active or self._open_live_tickets):
+            try:
+                self._start_risk_day()
+                self._reconcile_live_closes(deployments)
+            except Exception as e:
+                log.exception("booking the broker's closes failed")
+                booking_error = f"closes not booked: {type(e).__name__}: {e}"
+
         if not active:
             # No deployments active right now — but the runner IS alive.
             # Update heartbeat and emit a runner_heartbeat bridge_event
@@ -423,14 +459,28 @@ class DeploymentRunner:
                 log.debug("heartbeat (idle path) failed", exc_info=True)
             return records
 
+        if not account_match:
+            for d in active:
+                records.append(TickRecord(
+                    deployment_id=d.deployment_id,
+                    occurred_at_utc=now_iso,
+                    error="ACCOUNT MISMATCH — bridge serving a different "
+                          "login than this runner is configured for",
+                ))
+            self._heartbeat_at_utc = now_iso
+            self._record_events(records)
+            return records
+
         # 2. Circuit-breaker pre-check (per-account)
         try:
             cb_cfg = circuit_breaker.load_config(self.login)
-            # Count current open positions across deployments via bridge
-            n_open = self._count_open_positions()
+            # Current open positions across deployments via bridge
+            positions = self._broker_positions()
             cb_status = circuit_breaker.evaluate(
                 self.db_path, mode="live", cfg=cb_cfg,
-                open_positions_count=n_open,
+                open_positions_count=len(positions),
+                floating_pnl=sum(p.profit + p.swap for p in positions),
+                daily_reset=self._daily_reset(),
             )
         except Exception as e:
             # The seatbelt can't be read: open nothing until it can
@@ -458,53 +508,11 @@ class DeploymentRunner:
         block_opens_reason = (
             "; ".join(cb_status.reasons)
             if cb_status.state == "STOP_NEW"
-            else None
+            else booking_error
         )
-
-        # 2b. Bug E: account-mismatch safety guard.
-        # The Wine MT5 bridge serves whatever account is currently
-        # logged into MT5. If the user switches accounts in MT5
-        # (File → Login → other FTMO account) WITHOUT updating our
-        # account_manager config, the bridge silently starts routing
-        # `order_send` / `positions_get` / `history_deals_get` to the
-        # OTHER login while we keep persisting trades into THIS
-        # login's per-account DB.
-        # Result: orders fire on the wrong account, attributed to the
-        # configured login, with the wrong circuit_breaker watching.
-        # We REFUSE to do any bridge work this tick if the live login
-        # doesn't match self.login. Setting bridge_alarm + HALT until
-        # the user resolves it (either re-login MT5 to this account, or
-        # add the new account to account_manager and start a separate
-        # runner process for it).
-        try:
-            account_match = self._assert_account_match()
-        except Exception:
-            log.exception("account-match check raised — failing CLOSED "
-                          "(treating as mismatch) for safety")
-            account_match = False
-        if not account_match:
-            for d in active:
-                records.append(TickRecord(
-                    deployment_id=d.deployment_id,
-                    occurred_at_utc=now_iso,
-                    error="ACCOUNT MISMATCH — bridge serving a different "
-                          "login than this runner is configured for",
-                ))
-            self._heartbeat_at_utc = now_iso
-            self._record_events(records)
-            return records
 
         # 3. Build current open-positions snapshot for the position guard
         open_positions_snapshot = self._open_positions_snapshot(deployments)
-
-        # 3a. Bug C — reconcile any live tickets that vanished since last
-        # tick (server-side TP/SL/manual closes). Without this, the bot's
-        # closed live trades never reach the `trades` table and downstream
-        # safety nets (circuit_breaker, edge_decay) stay blind.
-        try:
-            self._reconcile_live_closes(deployments)
-        except Exception:
-            log.exception("live close reconciliation failed (non-fatal)")
 
         # Clear per-tick (ticker, tf) → DataFrame cache so each cycle
         # starts fresh. Without this, two deployments on the same
@@ -1267,10 +1275,7 @@ class DeploymentRunner:
         if result.errors:
             rec.error = "; ".join(result.errors[:3])
 
-    def _mirror_opens_to_broker(self, d, opens, rec: TickRecord) -> None:
-        if self.bridge_call is None:
-            rec.error = "live: bridge_call not configured"
-            return
+    def _get_live_executor(self) -> LiveExecutor:
         if self._live_executor is None:
             from core.config import load_config
             from core.time_guards import time_guard_cfg_from_risk_config
@@ -1284,6 +1289,13 @@ class DeploymentRunner:
                 # One stop file for all accounts, not one per account folder
                 emergency_stop_dir=account_manager.EMERGENCY_STOP_FILE.parent,
             )
+        return self._live_executor
+
+    def _mirror_opens_to_broker(self, d, opens, rec: TickRecord) -> None:
+        if self.bridge_call is None:
+            rec.error = "live: bridge_call not configured"
+            return
+        live_executor = self._get_live_executor()
         # ── Phase-32 #7: ticket-already-open pre-flight guard ─────────
         # Before sending any new orders for this deployment, snapshot
         # current broker positions and refuse to send if a position on
@@ -1400,7 +1412,7 @@ class DeploymentRunner:
             ikey = f"{d.deployment_id}:{op.opened_at_utc}"
             order_obj = None
             try:
-                order_obj = self._live_executor.send_order(
+                order_obj = live_executor.send_order(
                     symbol=d.ticker,
                     direction=op.direction,
                     lots=op.lots,
@@ -1634,7 +1646,7 @@ class DeploymentRunner:
         self._trade_idx_by_dep[run_id] = idx + 1
         return idx
 
-    def _persist_closed_trade(self, d, closed) -> None:
+    def _persist_closed_trade(self, d, closed, mode: Optional[str] = None) -> None:
         """Persist a closed trade row.
 
         SAFETY-CRITICAL. The circuit breaker reads `trades` for
@@ -1706,7 +1718,7 @@ class DeploymentRunner:
                         closed.lots, closed.realized_pnl,
                         getattr(closed, "r_multiple", 0.0),
                         getattr(closed, "close_reason", "?"),
-                        d.status, d.strategy, d.tf,
+                        mode or d.status, d.strategy, d.tf,
                         idem_key,
                     ),
                 )
@@ -1838,6 +1850,14 @@ class DeploymentRunner:
             log.debug("could not record account_mismatch alarm",
                       exc_info=True)
 
+    def _book_live_close(self, d, closed) -> None:
+        """Journal a close the broker made and count it in the risk tracker."""
+        self._persist_closed_trade(d, closed, mode="live")
+        self._get_live_executor().risk_tracker.record_trade_close(
+            symbol=d.ticker, strategy=d.strategy,
+            r_multiple=closed.r_multiple, pnl=closed.realized_pnl,
+            account_balance=self._get_account_balance() or 100_000.0)
+
     def _reconcile_live_closes(self, deployments) -> None:
         """Bug C: detect vanished live tickets and persist their closes.
 
@@ -1907,7 +1927,7 @@ class DeploymentRunner:
             current_bot_tickets=current_bot_tickets,
             bridge_call=self.bridge_call,
             db_path=self.db_path,
-            persist_fn=self._persist_closed_trade,
+            persist_fn=self._book_live_close,
             record_event_fn=storage.record_bridge_event,
             deployment_lookup_fn=dep_by_id.get,
         )
@@ -1995,15 +2015,35 @@ class DeploymentRunner:
                 pass
         return out
 
-    def _count_open_positions(self) -> int:
+    def _broker_positions(self) -> list:
+        """Every position open on the account. Raises if the bridge can't
+        say: "none" would hide open losses."""
         if self.bridge_call is None:
-            return 0
-        try:
-            from core.mt5_account import MT5AccountClient
-            return len(MT5AccountClient(bridge_call=self.bridge_call)
-                          .positions_get())
-        except Exception:
-            return 0
+            return []
+        from core.mt5_account import MT5AccountClient
+        return MT5AccountClient(bridge_call=self.bridge_call).positions_get()
+
+    def _daily_reset(self) -> str:
+        from core import system_config
+        return system_config.load_system_config(
+            self.login).account_risk.ftmo_daily_reset_utc
+
+    def _start_risk_day(self) -> None:
+        """Clear yesterday's losses from the risk tracker, once per FTMO day."""
+        if self.bridge_call is None:
+            return
+        from core import session_clock
+        day_start = session_clock.last_at(datetime.now(timezone.utc),
+                                          self._daily_reset())
+        with storage.connect(self.db_path) as c:
+            [last] = c.execute(
+                "SELECT MAX(reset_at_utc) FROM ftmo_daily_resets").fetchone()
+        if last and datetime.fromisoformat(last) >= day_start:
+            return
+        balance = self._get_account_balance()
+        if balance > 0:
+            self._get_live_executor().risk_tracker.reset_daily(
+                at_utc=day_start, day_start_balance=balance)
 
     def _force_flat_if_close_window(
         self, now_iso: str, deployments: list,
@@ -2140,21 +2180,20 @@ class DeploymentRunner:
         return int(getattr(candidates[0], "ticket", 0))
 
     def _get_account_balance(self) -> float:
-        """Live broker equity — preferred source for risk-pct sizing.
-
-        Falls back to FTMO baseline equity from account_manager when the
-        bridge is offline or returns garbage. NEVER returns 0 (caller's
-        sizing math defaults to off when balance is 0).
+        """Live broker equity, for risk-pct sizing. 0 when the bridge can't
+        say: live deployments then refuse to trade, where a guessed balance
+        would size real orders. Without a bridge (paper only) it is the FTMO
+        baseline equity from account_manager.
         """
         if self.bridge_call is not None:
             try:
                 from core.mt5_account import MT5AccountClient
                 info = MT5AccountClient(bridge_call=self.bridge_call) \
                     .account_info(force_refresh=True)
-                if info.equity > 0:
-                    return float(info.equity)
+                return max(0.0, float(info.equity))
             except Exception:
-                pass
+                log.exception("account equity unreadable")
+                return 0.0
         # Fallback — baseline from account_manager
         try:
             acct = account_manager.get_account(self.login)

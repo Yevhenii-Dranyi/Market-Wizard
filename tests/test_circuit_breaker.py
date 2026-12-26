@@ -11,6 +11,7 @@ State transitions:
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -204,3 +205,37 @@ def test_load_config_missing_returns_default(tmp_path, monkeypatch):
                           lambda login: tmp_path / f"{login}/deployments.json")
     cfg = cb.load_config(login=99999)
     assert cfg == cb.CircuitConfig.default()
+
+
+def test_the_day_starts_at_the_ftmo_reset(tmp_db):
+    """00:30 in Prague is a new FTMO day, though UTC is still on the old one."""
+    cfg = cb.CircuitConfig(daily_loss_dollars=500.0, total_loss_dollars=None,
+                           max_consec_losses=None)
+    now = datetime(2026, 5, 5, 22, 30, tzinfo=timezone.utc)
+    _insert_trade(tmp_db, mode="live", realized_pnl=-600.0,
+                  closed_utc="2026-05-05T21:50:00+00:00", trade_idx=0)
+    assert cb.evaluate(tmp_db, cfg=cfg, now_utc=now).state == "OK"
+    _insert_trade(tmp_db, mode="live", realized_pnl=-600.0,
+                  closed_utc="2026-05-05T22:10:00+00:00", trade_idx=1)
+    assert cb.evaluate(tmp_db, cfg=cfg, now_utc=now).state == "HALT"
+
+
+@pytest.mark.parametrize("old_stamp", ["2026.05.05 12:00:00", "None"])
+def test_a_stamp_that_is_no_date_is_not_today(tmp_db, old_stamp):
+    _insert_trade(tmp_db, mode="live", realized_pnl=-600.0, closed_utc=old_stamp)
+    assert cb.evaluate(tmp_db).realised_today == 0.0
+
+
+def test_open_losses_count_and_open_gains_do_not_reach_a_target(tmp_db):
+    cfg = cb.CircuitConfig(daily_loss_dollars=500.0, total_loss_dollars=1_000.0,
+                           total_target_dollars=800.0)
+    assert cb.evaluate(tmp_db, cfg=cfg, floating_pnl=-600.0).state == "HALT"
+    assert cb.evaluate(tmp_db, cfg=cfg, floating_pnl=900.0).state == "OK"
+
+
+def test_an_unreadable_database_raises(tmp_path):
+    """Zero losses is the wrong answer when the losses can't be read."""
+    db = tmp_path / "v2.db"
+    db.write_bytes(b"not a database, not at all")
+    with pytest.raises(sqlite3.DatabaseError):
+        cb.evaluate(db)

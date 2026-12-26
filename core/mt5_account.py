@@ -361,12 +361,13 @@ class MT5AccountClient:
                             ) -> list[BridgeDeal]:
         """All deals in the window — including manual closes done in MT5.
 
-        `since_utc` and `until_utc` are tz-aware UTC datetimes. The bridge
-        is expected to convert to its preferred wire format.
+        `since_utc` and `until_utc` are tz-aware UTC datetimes, sent in a
+        format that the EA's StringToTime documents.
         """
-        params = {"since_utc": since_utc.isoformat()}
+        wire = "%Y-%m-%d %H:%M:%S"
+        params = {"since_utc": since_utc.strftime(wire)}
         if until_utc is not None:
-            params["until_utc"] = until_utc.isoformat()
+            params["until_utc"] = until_utc.strftime(wire)
         resp = self._call("history_deals_get", params)
         rows = self._extract_list(resp, "history_deals_get")
         out: list[BridgeDeal] = []

@@ -313,7 +313,8 @@ def reconcile_vanished_tickets(
             latency_ms, error) — typically `storage.record_bridge_event`.
         deployment_lookup_fn: callable(deployment_id) → Deployment, used
             to find the parent deployment for the ticket's persist call.
-        history_window_hours: how far back to query deal history. 48h
+        history_window_hours: how far back to query deal history, or back to
+            when the oldest vanished ticket was opened if that is earlier. 48h
             covers the worst-case "weekend then Monday" window where
             a Friday open hit TP on Monday.
 
@@ -336,6 +337,10 @@ def reconcile_vanished_tickets(
         from core.mt5_account import MT5AccountClient
         client = MT5AccountClient(bridge_call=bridge_call)
         since = datetime.now(timezone.utc) - timedelta(hours=history_window_hours)
+        for t in vanished:
+            opened = datetime.fromisoformat(open_contexts[t].opened_at_utc)
+            since = min(since, opened if opened.tzinfo
+                        else opened.replace(tzinfo=timezone.utc))
         deals = client.history_deals_get(since)
     except Exception as e:
         log.exception("history_deals_get failed in reconciler")

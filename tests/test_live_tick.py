@@ -14,12 +14,13 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 import pytest
 
-from core import (account_manager, config, data_sync, deployment as dep_mod,
-                  news_calendar, symbol_info_loader)
+from core import (account_manager, circuit_breaker, config, data_sync,
+                  deployment as dep_mod, news_calendar, symbol_info_loader)
 from core.deployment import Deployment
 from core.deployment_runner import DeploymentRunner
 from core.live_close_reconciler import BOT_MAGIC
 from core.position_sizer import SymbolInfo
+from core.risk_engine import LiveRiskTracker
 from core.strategy import Signal
 
 LOGIN = 999
@@ -46,7 +47,9 @@ class Broker:
         if method == "positions_get":
             return self._ok(self.positions)
         if method == "history_deals_get":
-            return self._ok(self.deals)
+            since = datetime.fromisoformat(
+                params["since_utc"]).replace(tzinfo=timezone.utc)
+            return self._ok([d for d in self.deals if d["closed_at"] >= since])
         if method == "order_send":
             self.orders.append(params)
             if self.rejects:
@@ -63,14 +66,15 @@ class Broker:
     def _ok(data) -> dict:
         return {"ok": True, "data": data}
 
-    def close_all(self, profit: float) -> None:
+    def close_all(self, profit: float, days_ago: int = 0) -> None:
         """What the broker does when a stop or a target is hit."""
+        at = datetime.now(timezone.utc) - timedelta(days=days_ago)
         for p in self.positions:
             self.deals.append({
                 "ticket": p["ticket"] + 1000, "position_id": p["ticket"],
                 "entry": 1, "symbol": p["symbol"], "volume": p["volume"],
-                "price": 1.09, "profit": profit,
-                "time_utc": datetime.now(timezone.utc).strftime("%Y.%m.%d %H:%M:%S")})
+                "price": 1.09, "profit": profit, "closed_at": at,
+                "time_utc": at.strftime("%Y.%m.%d %H:%M:%S")})
         self.positions = []
 
 
@@ -184,3 +188,91 @@ def test_no_order_when_open_positions_cannot_be_read(tick, broker):
     rec = tick()
     assert broker.orders == []
     assert "positions_get" in rec.error
+
+
+# ── Loss limits ──────────────────────────────────────────────────────
+
+def _status() -> str:
+    return dep_mod.load_deployments(LOGIN)[0].status
+
+
+def _set_status(status: str) -> None:
+    [d] = dep_mod.load_deployments(LOGIN)
+    d.status = status
+    dep_mod.save_deployments(LOGIN, [d])
+
+
+def _tracker() -> LiveRiskTracker:
+    return LiveRiskTracker(db_path=account_manager.get_db_path(LOGIN))
+
+
+def test_a_loss_taken_at_the_broker_stops_the_day(tick, broker):
+    tick()
+    broker.close_all(profit=-5_000.0)         # daily limit 4,500
+    rec = tick()
+    assert "DAILY LOSS" in rec.error
+    assert len(broker.orders) == 1
+    assert _status() == "halted"
+
+
+def test_an_open_loss_stops_the_day_too(tick, broker):
+    tick()
+    broker.positions[0]["profit"] = -5_000.0
+    rec = tick()
+    assert "DAILY LOSS" in rec.error
+    assert _status() == "halted"
+
+
+def test_a_loss_is_recorded_after_its_deployment_was_halted(tick, broker):
+    tick()
+    _set_status("halted")
+    broker.close_all(profit=-300.0)
+    tick.runner.tick_once()
+    status = circuit_breaker.evaluate(account_manager.get_db_path(LOGIN))
+    assert status.realised_total == -300.0
+
+
+def test_yesterdays_losses_do_not_block_today(tick, broker):
+    yesterday = datetime.now(timezone.utc) - timedelta(days=1)
+    _tracker().reset_daily(at_utc=yesterday, day_start_balance=100_000.0)
+    _tracker().record_trade_close(symbol="EURUSD", strategy="buy_every_bar",
+                                  r_multiple=-1.0, pnl=-5_000.0,
+                                  account_balance=100_000.0, now_utc=yesterday)
+    rec = tick()
+    assert rec.error == ""
+    assert len(broker.orders) == 1
+
+
+def test_todays_losses_survive_a_restart(tick, broker):
+    tick()
+    broker.close_all(profit=-1_000.0)
+    tick()
+    tick.runner._start_risk_day()             # as the next start would
+    assert _tracker().account_daily_loss_pct() == pytest.approx(1.0)
+
+
+def test_no_live_order_sized_on_a_guessed_balance(tick, broker):
+    broker.equity = 0.0                       # unreadable
+    rec = tick()
+    assert broker.orders == []
+    assert "account_balance" in rec.error
+
+
+def test_a_loss_from_while_the_runner_was_off_is_still_found(tick, broker):
+    tick()
+    [ticket] = tick.runner._open_live_tickets.values()
+    six_days_ago = datetime.now(timezone.utc) - timedelta(days=6)
+    ticket["opened_at_utc"] = six_days_ago.isoformat()
+    broker.close_all(profit=-300.0, days_ago=5)
+    tick()
+    status = circuit_breaker.evaluate(account_manager.get_db_path(LOGIN))
+    assert (status.realised_today, status.realised_total) == (0.0, -300.0)
+
+
+def test_no_order_while_closes_cannot_be_booked(tick, broker, monkeypatch):
+    def crash(deployments):
+        raise RuntimeError("journal locked")
+    monkeypatch.setattr(tick.runner, "_reconcile_live_closes", crash)
+    rec = tick()
+    assert broker.orders == []
+    assert "journal locked" in rec.error

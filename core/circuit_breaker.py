@@ -7,7 +7,7 @@ any signal opens a position; mutator (`enforce`) flips deployments to
 `halted` status when it returns BLOCK.
 
 Thresholds (all in dollars, all per-account):
-  • daily_loss_dollars    — today's realised loss exceeds this → HALT
+  • daily_loss_dollars    — today's loss, open trades included, exceeds this → HALT
   • daily_target_dollars  — today's realised gain exceeds this → STOP_NEW
   • total_loss_dollars    — equity below baseline by this much → HALT
   • total_target_dollars  — equity above baseline by this much → STOP_NEW
@@ -31,11 +31,11 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 
-from core import account_manager
+from core import account_manager, session_clock
 
 
 CircuitState = Literal["OK", "STOP_NEW", "HALT"]
@@ -102,70 +102,56 @@ def save_config(login: int, cfg: CircuitConfig) -> None:
     p.write_text(json.dumps(asdict(cfg), indent=2) + "\n", encoding="utf-8")
 
 
-def _today_realised(db_path: Path | str, mode: str) -> float:
-    """Sum of realized_pnl for trades closed UTC-today in this mode."""
+def _query(db_path: Path | str, sql: str, params: tuple) -> list[tuple]:
+    """Rows from the trades journal; none if nothing was ever traded.
+    Any other failure raises: a loss that can't be read isn't a zero loss."""
     p = Path(db_path)
     if not p.exists():
-        return 0.0
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        return []
     try:
         with sqlite3.connect(str(p)) as c:
-            row = c.execute(
-                """SELECT COALESCE(SUM(realized_pnl), 0)
-                   FROM trades
-                   WHERE mode = ?
-                     AND realized_pnl IS NOT NULL
-                     AND substr(closed_at_utc, 1, 10) = ?""",
-                (mode, today),
-            ).fetchone()
-            return float(row[0] or 0.0)
-    except sqlite3.OperationalError:
-        return 0.0
+            return c.execute(sql, params).fetchall()
+    except sqlite3.OperationalError as e:
+        if "no such table" in str(e):
+            return []
+        raise
+
+
+def _today_realised(db_path: Path | str, mode: str, day_start: datetime) -> float:
+    """Sum of realized_pnl for trades closed in the day from day_start.
+
+    The upper bound keeps out stamps that aren't ISO dates, which sort
+    after every real one."""
+    rows = _query(db_path,
+                  """SELECT COALESCE(SUM(realized_pnl), 0)
+                     FROM trades
+                     WHERE mode = ?
+                       AND closed_at_utc >= ? AND closed_at_utc < ?""",
+                  (mode, day_start.isoformat(),
+                   (day_start + timedelta(days=2)).isoformat()))
+    return float(rows[0][0]) if rows else 0.0
 
 
 def _total_realised(db_path: Path | str, mode: str) -> float:
     """Sum of realized_pnl for all trades in this mode (lifetime)."""
-    p = Path(db_path)
-    if not p.exists():
-        return 0.0
-    try:
-        with sqlite3.connect(str(p)) as c:
-            row = c.execute(
-                """SELECT COALESCE(SUM(realized_pnl), 0)
-                   FROM trades
-                   WHERE mode = ?
-                     AND realized_pnl IS NOT NULL""",
-                (mode,),
-            ).fetchone()
-            return float(row[0] or 0.0)
-    except sqlite3.OperationalError:
-        return 0.0
+    rows = _query(db_path,
+                  """SELECT COALESCE(SUM(realized_pnl), 0)
+                     FROM trades WHERE mode = ?""", (mode,))
+    return float(rows[0][0]) if rows else 0.0
 
 
 def _consec_losses(db_path: Path | str, mode: str) -> int:
     """Length of the current losing streak (tail of the trades table)."""
-    p = Path(db_path)
-    if not p.exists():
-        return 0
-    try:
-        with sqlite3.connect(str(p)) as c:
-            rows = c.execute(
-                """SELECT realized_pnl FROM trades
-                   WHERE mode = ? AND realized_pnl IS NOT NULL
-                   ORDER BY closed_at_utc DESC, trade_idx DESC
-                   LIMIT 50""",
-                (mode,),
-            ).fetchall()
-    except sqlite3.OperationalError:
-        return 0
+    rows = _query(db_path,
+                  """SELECT realized_pnl FROM trades
+                     WHERE mode = ? AND realized_pnl IS NOT NULL
+                     ORDER BY closed_at_utc DESC, trade_idx DESC
+                     LIMIT 50""", (mode,))
     streak = 0
     for (pnl,) in rows:
-        if pnl is None:
-            continue
-        if pnl < 0:
-            streak += 1
-        else:
+        if pnl >= 0:
             break
+        streak += 1
     return streak
 
 
@@ -175,31 +161,41 @@ def evaluate(
     mode: str = "live",
     cfg: CircuitConfig | None = None,
     open_positions_count: int = 0,
+    floating_pnl: float = 0.0,
+    daily_reset: str = session_clock.FTMO_RESET,
+    now_utc: datetime | None = None,
 ) -> CircuitStatus:
     """Compute the current circuit state without modifying anything.
 
-    The caller passes `open_positions_count` because the live-positions
-    snapshot lives outside the SQLite journal (in MT5 / PaperExecutor).
+    The caller passes `open_positions_count` and `floating_pnl` because the
+    live-positions snapshot lives outside the SQLite journal (in MT5 /
+    PaperExecutor). Open P&L counts toward the loss limits, as it does at
+    FTMO, but not toward the targets, which need closed gains.
     """
     cfg = cfg or CircuitConfig.default()
-    realised_today = _today_realised(db_path, mode)
+    now = now_utc or datetime.now(timezone.utc)
+    realised_today = _today_realised(
+        db_path, mode, session_clock.last_at(now, daily_reset))
     realised_total = _total_realised(db_path, mode)
     streak = _consec_losses(db_path, mode)
+
+    loss_today = -(realised_today + floating_pnl)
+    loss_total = -(realised_total + floating_pnl)
 
     reasons: list[str] = []
     state: CircuitState = "OK"
 
     # Halt-level: total drawdown (most severe — protects the account)
-    if cfg.total_loss_dollars and realised_total <= -float(cfg.total_loss_dollars):
+    if cfg.total_loss_dollars and loss_total >= float(cfg.total_loss_dollars):
         reasons.append(
-            f"TOTAL LOSS ${-realised_total:,.0f} ≥ "
+            f"TOTAL LOSS ${loss_total:,.0f} ≥ "
             f"limit ${cfg.total_loss_dollars:,.0f}"
         )
         state = "HALT"
     # Halt-level: daily loss
-    if cfg.daily_loss_dollars and realised_today <= -float(cfg.daily_loss_dollars):
+    if cfg.daily_loss_dollars and loss_today >= float(cfg.daily_loss_dollars):
         reasons.append(
-            f"DAILY LOSS ${-realised_today:,.0f} ≥ "
+            f"DAILY LOSS ${loss_today:,.0f} ≥ "
             f"limit ${cfg.daily_loss_dollars:,.0f}"
         )
         state = "HALT"
@@ -243,7 +239,7 @@ def evaluate(
         open_positions=open_positions_count,
         consec_losses=streak,
         cfg=cfg,
-        evaluated_at_utc=datetime.now(timezone.utc).isoformat(),
+        evaluated_at_utc=now.isoformat(),
     )
 
 
