@@ -85,7 +85,7 @@ To lift: `rm data/EMERGENCY_STOP` (or Page 5 → Lift button).
 
 These are **non-overridable** in live mode by default:
 
-- **Friday 19:55–20:00 UTC**: ALL open positions force-closed (`weekend_flat`).
+- **Friday 19:55–20:00 UTC**: ALL of the bot's open positions force-closed (manual ones are left alone) (`weekend_flat`).
 - **Weekday 19:55–20:00 UTC**: stocks/indices force-closed (`daily_close_flat`).
   FX and metals are exempt.
 - **Last 30 min before US close**: new entries refused (`no_entry_window`).

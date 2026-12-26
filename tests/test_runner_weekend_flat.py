@@ -8,10 +8,11 @@ the live runner just kept ticking — a Friday position would sit
 through the weekend with full broker exposure to Sunday-night gaps.
 
 This test:
-  - Constructs a runner pointed at an in-memory bridge mock
-  - Mocks `positions_get()` to return one open position
+  - Constructs a runner pointed at an in-memory bridge with the same
+    call shape as the real one: `bridge_call(method, params)`
+  - Has it report open positions, one of them opened by hand
   - Calls `_force_flat_if_close_window` with a Friday 19:55 UTC `now`
-  - Asserts the bridge received a `close_position` call
+  - Asserts the bridge received `position_close` for the bot's own only
   - Asserts a `close:weekend_flat` row was written to bridge_events
 """
 from __future__ import annotations
@@ -19,13 +20,13 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
-from unittest.mock import MagicMock
 
 import pytest
 
 from core import account_manager, deployment as dep_mod, storage
 from core.deployment import Deployment
 from core.deployment_runner import DeploymentRunner
+from core.live_close_reconciler import BOT_MAGIC
 
 
 @pytest.fixture
@@ -61,113 +62,78 @@ def _friday_close_window_utc() -> datetime:
     return datetime(2026, 5, 1, 19, 55, tzinfo=timezone.utc)
 
 
-def test_force_flat_closes_open_position_on_friday_close(tmp_account):
-    login, db_path = tmp_account
+def _position(ticket: int, magic: int) -> dict:
+    return {"ticket": ticket, "symbol": "EURUSD", "type": 0, "volume": 0.5,
+            "price_open": 1.1, "magic": magic}
 
-    # Mock bridge: one open EURUSD position, close returns ok
-    fake_position = MagicMock()
-    fake_position.symbol = "EURUSD"
-    fake_position.ticket = 12345
-    fake_position.type = 0          # 0 = LONG in MT5
-    fake_position.volume = 0.5
-    fake_position.time_setup = "2026-05-01T18:00:00+00:00"
 
-    bridge_calls: list[dict] = []
+class _Bridge:
+    """Answers the way MT5BridgeFile.mq5 does. Keep the real signature: a
+    mock with its own hid a force-flat that never reached the broker."""
 
-    def bridge_mock(payload: dict) -> dict:
-        bridge_calls.append(payload)
-        if payload.get("method") == "close_position":
-            return {"ok": True, "ticket": payload["ticket"]}
-        return {"ok": False, "error": "unexpected method"}
+    def __init__(self, positions: list[dict], close_reply: dict):
+        self.positions = positions
+        self.close_reply = close_reply
+        self.closed: list[int] = []
 
+    def __call__(self, method: str, params: dict) -> dict:
+        if method == "positions_get":
+            return {"ok": True, "data": self.positions}
+        if method == "position_close":
+            self.closed.append(params["ticket"])
+            return {"ok": True, "data": self.close_reply}
+        return {"ok": False, "error": f"unknown method: {method}"}
+
+
+def _force_flat(login, db_path, bridge, now: datetime) -> list[tuple]:
+    """Run the check once; return the (method, ok) close events it logged."""
     runner = DeploymentRunner(
         login=login,
         candle_fetcher=lambda *a, **k: None,   # not used
-        bridge_call=bridge_mock,
+        bridge_call=bridge,
         poll_seconds=60,
         db_path=db_path,
     )
-
-    # Patch positions_get to return our fake position
-    from core import mt5_account
-    monkey = MagicMock(return_value=[fake_position])
-    original = mt5_account.MT5AccountClient.positions_get
-    mt5_account.MT5AccountClient.positions_get = monkey
-    try:
-        deps = dep_mod.load_deployments(login)
-        runner._force_flat_if_close_window(
-            _friday_close_window_utc().isoformat(),
-            deps,
-        )
-    finally:
-        mt5_account.MT5AccountClient.positions_get = original
-
-    # Assert: the bridge got a close_position call
-    close_calls = [c for c in bridge_calls
-                    if c.get("method") == "close_position"]
-    assert len(close_calls) == 1, (
-        f"expected exactly 1 close_position call; got {bridge_calls}"
+    runner._force_flat_if_close_window(
+        now.isoformat(), dep_mod.load_deployments(login),
     )
-    assert close_calls[0]["ticket"] == 12345
-
-    # Assert: a close:weekend_flat row landed in bridge_events
     c = sqlite3.connect(str(db_path))
     try:
-        with c:
-            rows = c.execute(
-                "SELECT method, ok FROM bridge_events "
-                "WHERE method LIKE 'close:%'"
-            ).fetchall()
+        return c.execute(
+            "SELECT method, ok FROM bridge_events WHERE method LIKE 'close:%'"
+        ).fetchall()
     finally:
         c.close()
-    assert any(m == "close:weekend_flat" and ok == 1 for m, ok in rows), (
-        f"expected close:weekend_flat row in bridge_events; got {rows}"
-    )
+
+
+def test_force_flat_closes_open_position_on_friday_close(tmp_account):
+    bridge = _Bridge([_position(12345, BOT_MAGIC)], {"ok": True})
+    events = _force_flat(*tmp_account, bridge, _friday_close_window_utc())
+    assert bridge.closed == [12345]
+    assert events == [("close:weekend_flat", 1)]
+
+
+def test_force_flat_records_a_refused_close_as_failed(tmp_account):
+    """The bridge answers ok=True for the call and nests the broker's
+    refusal under data."""
+    bridge = _Bridge([_position(12345, BOT_MAGIC)],
+                     {"ok": False, "error": "retcode", "retcode": 10018})
+    events = _force_flat(*tmp_account, bridge, _friday_close_window_utc())
+    assert events == [("close:weekend_flat", 0)]
+
+
+def test_force_flat_leaves_manual_positions_alone(tmp_account):
+    bridge = _Bridge([_position(1, 0), _position(2, BOT_MAGIC)], {"ok": True})
+    _force_flat(*tmp_account, bridge, _friday_close_window_utc())
+    assert bridge.closed == [2]
 
 
 def test_force_flat_noop_outside_close_window(tmp_account):
     """Tuesday 10am UTC is well outside any close window → no-op."""
-    login, db_path = tmp_account
-
-    bridge_calls: list[dict] = []
-
-    def bridge_mock(payload: dict) -> dict:
-        bridge_calls.append(payload)
-        return {"ok": True}
-
-    runner = DeploymentRunner(
-        login=login,
-        candle_fetcher=lambda *a, **k: None,
-        bridge_call=bridge_mock,
-        poll_seconds=60,
-        db_path=db_path,
-    )
-
-    # Patch with a single open position
-    fake_position = MagicMock()
-    fake_position.symbol = "EURUSD"
-    fake_position.ticket = 999
-    fake_position.type = 0
-    fake_position.volume = 0.1
-    fake_position.time_setup = "2026-04-28T10:00:00+00:00"
-
-    from core import mt5_account
-    monkey = MagicMock(return_value=[fake_position])
-    original = mt5_account.MT5AccountClient.positions_get
-    mt5_account.MT5AccountClient.positions_get = monkey
-    try:
-        deps = dep_mod.load_deployments(login)
-        # Tuesday 10:00 UTC — far from any close window
-        tuesday = datetime(2026, 4, 28, 10, 0, tzinfo=timezone.utc)
-        runner._force_flat_if_close_window(tuesday.isoformat(), deps)
-    finally:
-        mt5_account.MT5AccountClient.positions_get = original
-
-    close_calls = [c for c in bridge_calls
-                    if c.get("method") == "close_position"]
-    assert len(close_calls) == 0, (
-        f"unexpectedly closed position outside close window: {bridge_calls}"
-    )
+    bridge = _Bridge([_position(999, BOT_MAGIC)], {"ok": True})
+    tuesday = datetime(2026, 4, 28, 10, 0, tzinfo=timezone.utc)
+    assert _force_flat(*tmp_account, bridge, tuesday) == []
+    assert bridge.closed == []
 
 
 def test_force_flat_skips_when_no_bridge(tmp_account, caplog):

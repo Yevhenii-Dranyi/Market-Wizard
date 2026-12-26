@@ -1998,7 +1998,7 @@ class DeploymentRunner:
     def _force_flat_if_close_window(
         self, now_iso: str, deployments: list,
     ) -> None:
-        """Enforce weekend / daily forced-flat for LIVE positions.
+        """Enforce weekend / daily forced-flat for the bot's LIVE positions.
 
         Mirrors paper_executor.update_bar's forced-flat logic for the
         live broker. Called once per tick. Idempotent: if the close
@@ -2043,9 +2043,11 @@ class DeploymentRunner:
         # Iterate broker positions; for each, check whether the
         # appropriate flag is true and close if so.
         try:
+            from core.live_close_reconciler import BOT_MAGIC
             from core.mt5_account import MT5AccountClient
             client = MT5AccountClient(bridge_call=self.bridge_call)
-            broker_positions = client.positions_get()
+            broker_positions = [p for p in client.positions_get()
+                                if p.magic == BOT_MAGIC]
         except Exception:
             log.warning("force-flat: couldn't fetch broker positions")
             return
@@ -2069,12 +2071,14 @@ class DeploymentRunner:
                 None,
             )
             try:
-                resp = self.bridge_call({
-                    "method": "close_position",
-                    "ticket": int(ticket),
-                })
-                ok = bool(resp.get("ok", False)) if isinstance(
-                    resp, dict) else False
+                resp = self.bridge_call(
+                    "position_close",
+                    {"ticket": int(ticket), "comment": close_reason},
+                )
+                # The EA nests the broker's answer under "data"; the outer
+                # ok only means that the bridge handled the call.
+                ok = isinstance(resp, dict) and bool(
+                    resp.get("data", resp).get("ok", False))
                 log.info(
                     "force-flat %s: ticket=%s sym=%s reason=%s ok=%s",
                     matched.deployment_id if matched else "(unmatched)",
