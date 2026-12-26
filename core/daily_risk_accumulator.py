@@ -61,10 +61,11 @@ import json
 import logging
 import threading
 from dataclasses import dataclass, field
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from core import session_clock
 from core.atomic_io import atomic_replace
 
 log = logging.getLogger(__name__)
@@ -122,27 +123,13 @@ def _state_path(login: int, accounts_dir: Optional[Path] = None) -> Path:
     return Path(accounts_dir) / str(login) / "daily_risk.json"
 
 
-def _parse_hhmm(s: str) -> time:
-    parts = s.split(":")
-    return time(int(parts[0]), int(parts[1]))
-
-
 def _current_ftmo_day_start(now_utc: datetime, rollover_hhmm: str) -> datetime:
     """Return the UTC datetime of the most recent FTMO-day rollover.
 
-    FTMO resets daily P&L at 22:00 UTC. So at 21:59 UTC we're still on
-    the previous trading day; at 22:00 a new day starts.
+    FTMO resets daily P&L at midnight in Prague, which is 22:00 UTC in
+    summer and 23:00 in winter.
     """
-    rt = _parse_hhmm(rollover_hhmm)
-    todays_rollover = now_utc.replace(
-        hour=rt.hour, minute=rt.minute,
-        second=0, microsecond=0,
-    )
-    if now_utc < todays_rollover:
-        # We haven't crossed today's rollover yet — current day started
-        # YESTERDAY at the rollover time.
-        return todays_rollover - timedelta(days=1)
-    return todays_rollover
+    return session_clock.last_at(now_utc, rollover_hhmm)
 
 
 def _load_state(login: int, rollover_hhmm: str,

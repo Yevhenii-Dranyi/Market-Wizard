@@ -25,17 +25,13 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
+from core import session_clock
+
 log = logging.getLogger(__name__)
-
-
-def _parse_hhmm(s: str) -> time:
-    """'22:00' → time(22, 0)."""
-    parts = s.split(":")
-    return time(int(parts[0]), int(parts[1]))
 
 
 def current_ftmo_day_start_utc(
@@ -47,14 +43,7 @@ def current_ftmo_day_start_utc(
     Pulled into its own helper so daily_pnl can reuse it without an
     accumulator-coupling.
     """
-    rt = _parse_hhmm(rollover_hhmm)
-    todays_rollover = now_utc.replace(
-        hour=rt.hour, minute=rt.minute,
-        second=0, microsecond=0,
-    )
-    if now_utc < todays_rollover:
-        return todays_rollover - timedelta(days=1)
-    return todays_rollover
+    return session_clock.last_at(now_utc, rollover_hhmm)
 
 
 def realized_pnl_today(

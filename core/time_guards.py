@@ -12,16 +12,16 @@ A separate, related concept: the NO-ENTRY WINDOW. In the last
 entries — the goal is to avoid opening trades that would be force-flatted
 within minutes.
 
-All math is in UTC. The config stores `us_session_close_utc` as "HH:MM" — when
-US clocks change for DST, the user must update that string. We never silently
-shift it.
+The close is a session_clock setting. "16:00 America/New_York" follows the US
+clock changes; a plain "20:00" is a fixed UTC time and never shifts.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Iterable
 
+from core import session_clock
 from core.asset_class import classify
 
 
@@ -45,20 +45,11 @@ class TimeGuardCfg:
     """
     weekend_flat_all: bool
     daily_close_flat_classes: tuple[str, ...]
-    us_session_close_hhmm: str            # "HH:MM" UTC
+    us_session_close_hhmm: str            # see session_clock
     flat_buffer_minutes: int
     no_entry_minutes_before_close: int
     asset_class_overrides: dict[str, Iterable[str]] | None = None
     enforce_daily_flat: bool = True       # NEW — gate daily-flat firing
-
-
-def _parse_hhmm(s: str) -> time:
-    """Convert "HH:MM" string to a datetime.time object. Raises on bad input."""
-    parts = s.split(":")
-    if len(parts) != 2:
-        raise ValueError(f"expected 'HH:MM', got {s!r}")
-    h, m = int(parts[0]), int(parts[1])
-    return time(h, m)
 
 
 def _utc(dt: datetime) -> datetime:
@@ -70,10 +61,7 @@ def _utc(dt: datetime) -> datetime:
 
 def _close_dt_today(when_utc: datetime, hhmm: str) -> datetime:
     """The session-close datetime for the calendar date of `when_utc`."""
-    when = _utc(when_utc)
-    t = _parse_hhmm(hhmm)
-    return datetime(when.year, when.month, when.day, t.hour, t.minute,
-                     tzinfo=timezone.utc)
+    return session_clock.on_date(_utc(when_utc).date(), hhmm)
 
 
 def in_us_close_window(when_utc: datetime, close_hhmm: str,
@@ -137,14 +125,11 @@ def in_no_entry_window(when_utc: datetime, cfg: TimeGuardCfg) -> bool:
 def next_weekend_flat_at(now_utc: datetime, cfg: TimeGuardCfg) -> datetime:
     """Return the next Friday-close-flat datetime AFTER `now_utc`."""
     now = _utc(now_utc)
-    t = _parse_hhmm(cfg.us_session_close_hhmm)
     flat_offset = timedelta(minutes=cfg.flat_buffer_minutes)
     # Step day-by-day; loop bounded by 7 — always finds Friday within a week
     for delta in range(0, 8):
-        candidate_date = (now + timedelta(days=delta)).date()
-        candidate = datetime(candidate_date.year, candidate_date.month,
-                              candidate_date.day, t.hour, t.minute,
-                              tzinfo=timezone.utc) - flat_offset
+        candidate = _close_dt_today(now + timedelta(days=delta),
+                                    cfg.us_session_close_hhmm) - flat_offset
         if candidate.weekday() == 4 and candidate > now:
             return candidate
     raise RuntimeError("unreachable: no Friday found within 7 days")
@@ -157,13 +142,10 @@ def next_daily_flat_at(now_utc: datetime, cfg: TimeGuardCfg) -> datetime:
     AT today's flat-time, returns the NEXT weekday's flat-time (strict >).
     """
     now = _utc(now_utc)
-    t = _parse_hhmm(cfg.us_session_close_hhmm)
     flat_offset = timedelta(minutes=cfg.flat_buffer_minutes)
     for delta in range(0, 8):
-        candidate_date = (now + timedelta(days=delta)).date()
-        candidate = datetime(candidate_date.year, candidate_date.month,
-                              candidate_date.day, t.hour, t.minute,
-                              tzinfo=timezone.utc) - flat_offset
+        candidate = _close_dt_today(now + timedelta(days=delta),
+                                    cfg.us_session_close_hhmm) - flat_offset
         if candidate.weekday() < 5 and candidate > now:
             return candidate
     raise RuntimeError("unreachable: no weekday found within 7 days")

@@ -1,7 +1,8 @@
 """
 ftmo_clock.py — timezone-aware FTMO daily-reset awareness.
 
-FTMO's daily-loss window resets at 22:00 UTC. We force-flat cash / CFD / index
+FTMO's daily-loss window resets at midnight in Prague (22:00 UTC in summer,
+23:00 in winter). We force-flat cash / CFD / index
 positions a few minutes BEFORE the reset because:
   - intra-bar slippage at the reset boundary can wipe an account
   - some brokers freeze symbols during the maintenance gap
@@ -17,15 +18,17 @@ both can apply on the same day.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
+
+from core import session_clock
 
 
 @dataclass(frozen=True)
 class FtmoRules:
     """Configurable rules for FTMO close behaviour. Default values match
     the FTMO Phase 1 spec at the time of build (2026-05)."""
-    daily_reset_utc: time = field(default_factory=lambda: time(22, 0))
+    daily_reset: str = session_clock.FTMO_RESET
     pre_close_minutes: int = 5
     user_tz: ZoneInfo = field(default_factory=lambda: ZoneInfo("UTC"))
     classes_requiring_pre_close: frozenset[str] = frozenset(
@@ -46,17 +49,8 @@ class FtmoClock:
     # ---- next pre-close calculations ----
 
     def next_reset_utc(self, now_utc: datetime) -> datetime:
-        """The next 22:00 UTC instant strictly after `now_utc`."""
-        n = _utc(now_utc)
-        candidate = datetime(
-            n.year, n.month, n.day,
-            self.rules.daily_reset_utc.hour,
-            self.rules.daily_reset_utc.minute,
-            tzinfo=timezone.utc,
-        )
-        if candidate <= n:
-            candidate += timedelta(days=1)
-        return candidate
+        """The next reset strictly after `now_utc`."""
+        return session_clock.next_after(_utc(now_utc), self.rules.daily_reset)
 
     def next_pre_close_utc(self, now_utc: datetime) -> datetime:
         """Next pre-close instant (= next_reset_utc - pre_close_minutes)."""
@@ -85,16 +79,7 @@ class FtmoClock:
         if asset_class not in self.rules.classes_requiring_pre_close:
             return False
         n = _utc(now_utc)
-        # Compute the reset for `now`'s calendar day in UTC. The window is
-        # [reset - pre_close_minutes, reset).
-        reset_today = datetime(
-            n.year, n.month, n.day,
-            self.rules.daily_reset_utc.hour,
-            self.rules.daily_reset_utc.minute,
-            tzinfo=timezone.utc,
-        )
-        window_start = reset_today - timedelta(minutes=self.rules.pre_close_minutes)
-        return window_start <= n < reset_today
+        return self.next_pre_close_utc(n) <= n
 
     def time_until_pre_close(self, now_utc: datetime) -> timedelta:
         """Wall-clock remaining until the next pre-close fires."""

@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from core import session_clock
 from core.ftmo_clock import FtmoClock, FtmoRules
 from core.mt5_account import BridgeError, MT5AccountClient
 
@@ -170,12 +171,4 @@ class StatementReader:
     def _most_recent_reset_before(self, when_utc: datetime) -> datetime:
         """Most recent FTMO reset (22:00 UTC) AT OR BEFORE `when_utc`."""
         n = when_utc if when_utc.tzinfo else when_utc.replace(tzinfo=timezone.utc)
-        cand = datetime(
-            n.year, n.month, n.day,
-            self.ftmo_rules.daily_reset_utc.hour,
-            self.ftmo_rules.daily_reset_utc.minute,
-            tzinfo=timezone.utc,
-        )
-        if cand > n:
-            cand -= timedelta(days=1)
-        return cand
+        return session_clock.last_at(n, self.ftmo_rules.daily_reset)

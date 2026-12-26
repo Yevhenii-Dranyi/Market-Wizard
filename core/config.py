@@ -14,10 +14,12 @@ from __future__ import annotations
 import copy
 import json
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 from core.atomic_io import atomic_replace
+from core.session_clock import FTMO_RESET, US_CLOSE, on_date
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -29,13 +31,13 @@ DEFAULT_CONFIG_PATH = REPO_ROOT / "data" / "risk_config.json"
 DEFAULT_CONFIG: dict[str, Any] = {
     "weekend_flat_all": True,
     "daily_close_flat_classes": ["stock", "index"],
-    "us_session_close_utc": "20:00",
+    "us_session_close_utc": US_CLOSE,
     "flat_buffer_minutes": 5,
     "no_entry_minutes_before_close": 30,
     "daily_loss_cap_pct": 4.5,
     "max_consecutive_losses": 3,
     "max_open_positions": 3,
-    "ftmo_daily_reset_utc": "22:00",
+    "ftmo_daily_reset_utc": FTMO_RESET,
     "asset_class_overrides": {
         "stock":  ["META", "NVDA", "AAPL", "TSLA", "MSFT", "AMZN", "GOOGL"],
         "index":  ["US100.cash", "US500.cash", "GER40.cash", "EU50.cash",
@@ -59,13 +61,13 @@ class RiskConfig:
     """Typed view of risk_config.json. Pass-through dict for unknown keys."""
     weekend_flat_all: bool
     daily_close_flat_classes: tuple[str, ...]
-    us_session_close_utc: str           # "HH:MM"
+    us_session_close_utc: str           # see session_clock
     flat_buffer_minutes: int
     no_entry_minutes_before_close: int
     daily_loss_cap_pct: float
     max_consecutive_losses: int
     max_open_positions: int
-    ftmo_daily_reset_utc: str           # "HH:MM"
+    ftmo_daily_reset_utc: str           # see session_clock
     asset_class_overrides: dict[str, tuple[str, ...]]
     live_safety_allowed_accounts: tuple[int, ...]
     live_safety_override_parity_recency: bool
@@ -109,6 +111,9 @@ def load_config(path: str | Path = DEFAULT_CONFIG_PATH) -> RiskConfig:
             f"risk_config.json is missing required keys: {sorted(missing)}. "
             "Delete the file to regenerate defaults, or edit it on Page 5."
         )
+
+    for key in ("us_session_close_utc", "ftmo_daily_reset_utc"):
+        on_date(date.today(), str(data[key]))    # raises on a bad time or zone
 
     aco = data["asset_class_overrides"]
     if not isinstance(aco, dict):

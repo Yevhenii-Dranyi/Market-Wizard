@@ -23,7 +23,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from core import account_manager, deployment as dep_mod, storage
+from core import account_manager, deployment as dep_mod, session_clock, storage
 from core.deployment import Deployment
 
 
@@ -58,12 +58,8 @@ def _trades_for_deployment(db_path: Path, dep: Deployment,
 
 
 def _ftmo_day_start(now_utc: datetime) -> datetime:
-    """Most recent 22:00 UTC at-or-before now."""
-    cand = now_utc.replace(hour=22, minute=0, second=0, microsecond=0)
-    if cand > now_utc:
-        cand = cand.replace(day=cand.day - 1) if cand.day > 1 else (
-            cand.replace(month=cand.month - 1, day=28))
-    return cand
+    """FTMO's most recent daily reset at or before now."""
+    return session_clock.last_at(now_utc, session_clock.FTMO_RESET)
 
 
 def render(*, login: int, container=None) -> None:

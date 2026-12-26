@@ -164,17 +164,18 @@ with st.form("settings_account_risk_form", clear_on_submit=False):
         )
     with cols[2]:
         us_close = st.text_input(
-            "US session close (UTC HH:MM)",
+            "US session close",
             value=cur.us_session_close_utc,
             help="The reference timestamp for daily-flat / weekend-flat. "
-                  "FTMO uses 20:00 UTC year-round (no DST). Update only "
-                  "if your broker uses different hours.",
+                  "`16:00 America/New_York` follows the US clock "
+                  "changes; a plain `20:00` is a fixed UTC time.",
         )
         ftmo_reset = st.text_input(
-            "FTMO daily reset (UTC HH:MM)",
+            "FTMO daily reset",
             value=cur.ftmo_daily_reset_utc,
-            help="Time when FTMO rolls the daily P&L counter. The "
-                  "daily_risk_accumulator resets at this hour.",
+            help="Time when FTMO rolls the daily P&L counter: midnight "
+                  "in Prague, `00:00 Europe/Prague`. A plain `22:00` is "
+                  "a fixed UTC time, an hour early in winter.",
         )
         # daily_close_flat_classes is a list — show as multiselect
         flat_classes_options = ["fx", "stock", "index", "metal", "energy"]

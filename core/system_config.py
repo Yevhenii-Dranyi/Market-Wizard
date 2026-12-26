@@ -55,6 +55,7 @@ from typing import Any, Optional
 
 from core import config as risk_config_mod
 from core import cost_defaults
+from core.session_clock import FTMO_RESET, US_CLOSE
 
 log = logging.getLogger(__name__)
 
@@ -106,7 +107,7 @@ class AccountRiskCaps:
     """
     weekend_flat_all: bool
     daily_close_flat_classes: tuple[str, ...]
-    us_session_close_utc: str           # "HH:MM"
+    us_session_close_utc: str           # see session_clock
     flat_buffer_minutes: int
     no_entry_minutes_before_close: int
     daily_loss_cap_pct: float           # ACCOUNT-wide daily loss cap
@@ -303,13 +304,13 @@ def _load_uncached(login: int) -> SystemConfig:
         account_risk = AccountRiskCaps(
             weekend_flat_all=True,
             daily_close_flat_classes=("stock", "index"),
-            us_session_close_utc="20:00",
+            us_session_close_utc=US_CLOSE,
             flat_buffer_minutes=5,
             no_entry_minutes_before_close=30,
             daily_loss_cap_pct=4.5,
             max_consecutive_losses=3,
             max_open_positions=3,
-            ftmo_daily_reset_utc="22:00",
+            ftmo_daily_reset_utc=FTMO_RESET,
             asset_class_overrides={},
         )
 
