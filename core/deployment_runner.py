@@ -1943,14 +1943,14 @@ class DeploymentRunner:
             try:
                 from core.mt5_account import MT5AccountClient
                 client = MT5AccountClient(bridge_call=self.bridge_call)
-                # The bot always opens with magic=999_001 (see
-                # core/live_executor.py). Positions with magic=0 are
+                # The bot always opens with magic=BOT_MAGIC. Positions
+                # with magic=0 are
                 # PHANTOMS — opened manually in MT5 or by an old runner.
                 # They MUST NOT block the bot's guards (position_guard +
                 # correlation_clusters), otherwise a single XAUUSD manual
                 # trade can lock out the entire metals_long cluster cap.
                 # Bot-magic positions count; phantoms get filtered.
-                BOT_MAGIC = 999_001
+                from core.live_close_reconciler import BOT_MAGIC
                 phantom_count = 0
                 for bp in client.positions_get():
                     magic = int(getattr(bp, "magic", 0) or 0)

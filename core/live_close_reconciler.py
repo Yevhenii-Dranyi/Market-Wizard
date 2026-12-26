@@ -59,10 +59,11 @@ from typing import Iterable, Optional
 log = logging.getLogger(__name__)
 
 
-# Magic number the bot uses on its order_send. Phantom positions opened
-# manually in MT5 use magic=0 and are never reconciled by this module
-# (they aren't bot trades).
-BOT_MAGIC = 999_001
+# Magic number on the bot's own positions. MT5BridgeFile.mq5 stamps this on
+# every order and ignores the one sent with the request, so the two must
+# match. Phantom positions opened manually in MT5 use magic=0 and are never
+# reconciled by this module (they aren't bot trades).
+BOT_MAGIC = 770_070
 
 
 @dataclass

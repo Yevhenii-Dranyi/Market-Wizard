@@ -4,11 +4,14 @@ so they don't block legitimate bot opens.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from core.deployment import Deployment
 from core.deployment_runner import DeploymentRunner
+from core.live_close_reconciler import BOT_MAGIC
 
 
 @dataclass
@@ -30,12 +33,20 @@ def _make_runner(tmp_path):
     )
 
 
+def test_bot_magic_is_the_one_the_bridge_ea_stamps():
+    """The EA ignores the magic we send and stamps its own. When the two
+    differ, every guard sees the bot's own positions as phantoms."""
+    ea = Path(__file__).resolve().parents[1] / "mql5" / "MT5BridgeFile.mq5"
+    stamped = re.findall(r"req\.magic\s*=\s*(\d+);", ea.read_text())
+    assert stamped and {int(m) for m in stamped} == {BOT_MAGIC}
+
+
 def test_phantom_positions_filtered_out(tmp_path):
     runner = _make_runner(tmp_path)
     # Mock the bridge: returns 2 positions — 1 bot, 1 phantom
     bridge_positions = [
         _FakeBridgePos(symbol="XAUUSD", magic=0, volume=0.01),       # phantom
-        _FakeBridgePos(symbol="EURUSD", magic=999_001, volume=0.10), # bot
+        _FakeBridgePos(symbol="EURUSD", magic=BOT_MAGIC, volume=0.10), # bot
     ]
     deployments = [
         Deployment(
@@ -61,8 +72,8 @@ def test_only_bot_magic_positions_kept(tmp_path):
     bridge_positions = [
         _FakeBridgePos(symbol="XAUUSD", magic=0),         # phantom
         _FakeBridgePos(symbol="XAGUSD", magic=12345),     # someone else's EA
-        _FakeBridgePos(symbol="EURUSD", magic=999_001),   # bot
-        _FakeBridgePos(symbol="JP225.cash", magic=999_001),  # bot
+        _FakeBridgePos(symbol="EURUSD", magic=BOT_MAGIC),   # bot
+        _FakeBridgePos(symbol="JP225.cash", magic=BOT_MAGIC),  # bot
     ]
     deployments = [
         Deployment(deployment_id="d1", strategy="x", ticker="EURUSD",

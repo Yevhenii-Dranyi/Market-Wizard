@@ -30,6 +30,7 @@ from typing import Callable, Optional
 
 from core import storage
 from core.config import RiskConfig
+from core.live_close_reconciler import BOT_MAGIC
 from core.parity_gate import ParityGate
 from core.risk_engine import LiveRiskTracker
 from core.time_guards import TimeGuardCfg, in_no_entry_window
@@ -315,7 +316,7 @@ class LiveExecutor:
         params = {
             "symbol": symbol, "direction": direction, "lots": lots,
             "sl": sl, "tp": tp, "deviation": deviation,
-            "comment": comment, "magic": 999_001,
+            "comment": comment, "magic": BOT_MAGIC,
             "idempotency_key": idempotency_key,
         }
         t0 = time.time()
