@@ -7,6 +7,7 @@ these tests start from candles and look at what reaches the broker.
 from __future__ import annotations
 
 import dataclasses
+import sqlite3
 import sys
 import types
 from datetime import datetime, timedelta, timezone
@@ -14,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 import pytest
 
-from core import (account_manager, circuit_breaker, config, data_sync,
+from core import (account_manager, circuit_breaker, config, daily_pnl, data_sync,
                   deployment as dep_mod, news_calendar, symbol_info_loader)
 from core.deployment import Deployment
 from core.deployment_runner import DeploymentRunner
@@ -122,11 +123,14 @@ def tick(tmp_path, monkeypatch, broker):
     first = datetime.now(timezone.utc).replace(
         minute=0, second=0, microsecond=0) - timedelta(hours=200)
     closed = [100]
+    low = [1.099]
 
     def candles(ticker, tf, n):
         times = pd.date_range(first, periods=closed[0] + 1, freq="h")
-        return pd.DataFrame({"time": times, "open": 1.1, "high": 1.101,
-                             "low": 1.099, "close": 1.1, "volume": 1.0}).tail(n)
+        df = pd.DataFrame({"time": times, "open": 1.1, "high": 1.101,
+                           "low": 1.099, "close": 1.1, "volume": 1.0})
+        df.loc[len(df) - 2, "low"] = low[0]   # the last one is still forming
+        return df.tail(n)
 
     runner = DeploymentRunner(login=LOGIN, candle_fetcher=candles,
                               bridge_call=broker,
@@ -136,8 +140,9 @@ def tick(tmp_path, monkeypatch, broker):
     monkeypatch.setattr(runner, "_maybe_capture_forensic_snapshot",
                         lambda *a: None)
 
-    def run():
+    def run(last_low=1.099):
         closed[0] += 1
+        low[0] = last_low
         return runner.tick_once()[0]
 
     run.runner = runner
@@ -232,6 +237,15 @@ def test_a_loss_is_recorded_after_its_deployment_was_halted(tick, broker):
     assert status.realised_total == -300.0
 
 
+def test_three_losses_in_a_row_start_the_cooldown(tick, broker):
+    for _ in range(3):
+        tick()
+        broker.close_all(profit=-10.0)
+    rec = tick()
+    assert len(broker.orders) == 3
+    assert "cooldown" in rec.error
+
+
 def test_yesterdays_losses_do_not_block_today(tick, broker):
     yesterday = datetime.now(timezone.utc) - timedelta(days=1)
     _tracker().reset_daily(at_utc=yesterday, day_start_balance=100_000.0)
@@ -276,3 +290,43 @@ def test_no_order_while_closes_cannot_be_booked(tick, broker, monkeypatch):
     rec = tick()
     assert broker.orders == []
     assert "journal locked" in rec.error
+
+
+# ── Practice trades and live ones ────────────────────────────────────
+
+def _trades() -> list[tuple]:
+    with sqlite3.connect(account_manager.get_db_path(LOGIN)) as c:
+        return c.execute("SELECT mode, realized_pnl, closed_at_utc FROM trades"
+                         " ORDER BY trade_idx").fetchall()
+
+
+def test_a_live_trade_is_booked_from_the_broker_alone(tick, broker):
+    """The candle touches the stop, but the broker still holds the trade."""
+    tick()
+    tick(last_low=1.08)
+    assert _trades() == []
+    broker.close_all(profit=-310.0)
+    tick()
+    [(mode, pnl, _)] = _trades()
+    assert (mode, pnl) == ("live", -310.0)
+
+
+def test_a_rejected_order_does_not_block_the_next_one(tick, broker):
+    broker.rejects = True
+    assert "REJECTED" in tick().error
+    broker.rejects = False
+    assert tick().error == ""
+    assert list(tick.runner._open_live_tickets) == [102]
+
+
+def test_a_practice_loss_is_dated_and_kept_out_of_the_live_day(tick, broker):
+    _set_status("paper")
+    tick()
+    tick(last_low=1.08)
+    [(mode, pnl, closed_at)] = _trades()
+    assert mode == "paper" and pnl < 0
+    assert datetime.fromisoformat(closed_at) <= datetime.now(timezone.utc)
+    db = account_manager.get_db_path(LOGIN)
+    assert daily_pnl.realized_pnl_today(db) == 0.0
+    assert daily_pnl.realized_pnl_today_summary(db)["n_trades"] == 0
+    assert broker.orders == []

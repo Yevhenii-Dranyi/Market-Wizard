@@ -1208,6 +1208,11 @@ class DeploymentRunner:
 
         # Tick (paper engine + dynamic sizing OR fallback fixed lots)
         executor = self._get_paper_executor(d)
+        if d.status == "live":
+            # The broker's position is the real one. The executor only turns a
+            # signal into an order, so what it still holds is a copy of an old
+            # one: it would close at a guess and block the next signal.
+            executor.discard(d.ticker)
         result = runner_tick(
             view, executor, strat,
             symbol=d.ticker, tf=d.tf,
@@ -1264,7 +1269,7 @@ class DeploymentRunner:
         except Exception:
             log.debug("freshness write failed", exc_info=True)
 
-        # Persist closes (both paper + live use the same SQLite journal)
+        # Persist paper closes. Live ones are booked from the broker.
         for closed in result.closes:
             self._persist_closed_trade(d, closed)
 
@@ -1685,10 +1690,9 @@ class DeploymentRunner:
         trade_idx = self._next_trade_idx(run_id)
 
         # 3. Build an idempotency key so retries don't double-insert.
-        opened_iso = (str(getattr(closed, "opened_at_utc", None))
-                       or datetime.now(timezone.utc).isoformat())
-        closed_iso = (str(getattr(closed, "closed_at_utc", None))
-                       or datetime.now(timezone.utc).isoformat())
+        now_iso = datetime.now(timezone.utc).isoformat()
+        opened_iso = str(getattr(closed, "opened_at_utc", None) or now_iso)
+        closed_iso = str(getattr(closed, "closed_at_utc", None) or now_iso)
         idem_key = (
             getattr(closed, "idempotency_key", None)
             or f"{run_id}:{trade_idx}:{closed_iso}"

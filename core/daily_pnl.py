@@ -12,12 +12,11 @@ remaining-buffer.
 Source of truth
 ---------------
 v2.db `trades` table — every closed trade has `realized_pnl` and
-`closed_at_utc`. We sum across all trades closed at-or-after today's
+`closed_at_utc`. We sum across the live trades closed at-or-after today's
 rollover.
 
-Open positions don't count here — they have unrealized P&L which is
-a different concept. FTMO's daily-loss limit is the realized side.
-The runner's `position_guard` etc. handle open exposure separately.
+Open positions don't count here. FTMO's daily-loss limit does include
+them, so `circuit_breaker` adds their P&L itself.
 
 Pure function — no I/O beyond a single SQLite read.
 """
@@ -25,7 +24,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -63,14 +62,15 @@ def realized_pnl_today(
     when = now_utc or datetime.now(timezone.utc)
     day_start = current_ftmo_day_start_utc(when, rollover_hhmm)
     cutoff = day_start.isoformat()
+    end = (day_start + timedelta(days=2)).isoformat()   # drops non-ISO stamps
     try:
         with sqlite3.connect(str(db_path)) as c:
             row = c.execute(
                 "SELECT COALESCE(SUM(realized_pnl), 0.0) "
                 "FROM trades "
-                "WHERE closed_at_utc IS NOT NULL "
-                "  AND closed_at_utc >= ?",
-                (cutoff,),
+                "WHERE mode = 'live' "
+                "  AND closed_at_utc >= ? AND closed_at_utc < ?",
+                (cutoff, end),
             ).fetchone()
             return float(row[0]) if row else 0.0
     except Exception as e:
@@ -96,14 +96,15 @@ def realized_pnl_today_summary(
     when = now_utc or datetime.now(timezone.utc)
     day_start = current_ftmo_day_start_utc(when, rollover_hhmm)
     cutoff = day_start.isoformat()
+    end = (day_start + timedelta(days=2)).isoformat()   # drops non-ISO stamps
     try:
         with sqlite3.connect(str(db_path)) as c:
             c.row_factory = sqlite3.Row
             rows = c.execute(
                 "SELECT realized_pnl FROM trades "
-                "WHERE closed_at_utc IS NOT NULL "
-                "  AND closed_at_utc >= ?",
-                (cutoff,),
+                "WHERE mode = 'live' "
+                "  AND closed_at_utc >= ? AND closed_at_utc < ?",
+                (cutoff, end),
             ).fetchall()
             total = sum(float(r["realized_pnl"] or 0.0) for r in rows)
             n_w = sum(1 for r in rows if (r["realized_pnl"] or 0.0) > 0)

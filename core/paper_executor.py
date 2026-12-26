@@ -266,6 +266,10 @@ class PaperExecutor:
             return None
         return self._close_at_level(symbol, mark_price, reason, bar)
 
+    def discard(self, symbol: str) -> None:
+        """Forget an open position without closing it: no trade is recorded."""
+        self._positions.pop(symbol, None)
+
     def mark_to_market(self, symbol: str, mark_price: float) -> float:
         """Floating PnL of the open position at `mark_price`. 0 if no position.
 
